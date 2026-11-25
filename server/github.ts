@@ -1623,8 +1623,15 @@ export type KnownSearchHit = (repo: string, number: number, updatedAt: string) =
 // REST search finds the PRs; each one's head and CI come from its own conditional reads, which
 // cost quota whenever CI moved, so a PR the caller already knows skips them.
 async function searchOpenPrsRest(searchQuery: string, scope: string, known: KnownSearchHit): Promise<SearchHit[]> {
-  const items = await searchPullRequests(searchQuery, 100, "background poll", scope);
-  if (items.length === 100) console.warn(`search hit the 100-result cap, PRs may be missing: ${searchQuery}`);
+  const items: RestPrSearchItem[] = [];
+  // Newest first: a PR updated between page reads is then seen twice rather than skipped.
+  const pagedQuery = `${searchQuery} sort:updated-desc`;
+  for (let page = 1; items.length < SEARCH_RESULT_LIMIT; page++) {
+    const batch = await searchPullRequests(pagedQuery, 100, "background poll", scope, page);
+    items.push(...batch);
+    if (batch.length < 100) break;
+  }
+  if (items.length >= SEARCH_RESULT_LIMIT) console.warn(`search hit GitHub's ${SEARCH_RESULT_LIMIT}-result limit, PRs may be missing: ${searchQuery}`);
   const limit = createConcurrencyLimit(REST_FANOUT);
   return Promise.all(items.map((item) => limit(async () => {
     const repo = restSearchRepo(item);
@@ -1837,9 +1844,9 @@ type RestPrSearchItem = {
   pull_request: { merged_at: string | null };
 };
 
-async function restSearchPrs(query: string, perPage: number, repo?: string): Promise<RestPrSearchItem[]> {
+async function restSearchPrs(query: string, perPage: number, repo?: string, page = 1): Promise<RestPrSearchItem[]> {
   const result = await restJson<{ items: RestPrSearchItem[] }>(
-    `/search/issues?q=${encodeURIComponent(query)}&per_page=${perPage}`,
+    `/search/issues?q=${encodeURIComponent(query)}&per_page=${perPage}&page=${page}`,
     repo,
   );
   return result.items;
@@ -1919,30 +1926,32 @@ async function graphqlSearchPrs(query: string, perPage: number, source: GithubUs
 // REST search while its window has room for this caller, otherwise the GraphQL pool, otherwise
 // a quota error naming search so background work waits for the minute to turn over. `repo`
 // scopes the search to that repository's installation; without one it spans the account.
+// GraphQL search has no page numbers, so it stands in for the first page only.
 async function searchOnAvailablePool(
-  query: string, perPage: number, source: GithubUsageSource, repo?: string,
+  query: string, perPage: number, source: GithubUsageSource, repo?: string, page = 1,
 ): Promise<RestPrSearchItem[]> {
   const app = repo === undefined ? null : await appAuthentication(repo);
   const credential = app?.state ?? (await userAuthentication()).state;
   if (repo === undefined) recordUserFallback("account", "account", "search", "PR search");
+  const graphqlCanAnswer = () => page === 1 && graphqlPoolAvailable(source, credential);
   if (!searchPoolAvailable(source, credential)) {
-    if (graphqlPoolAvailable(source, credential)) return graphqlSearchPrs(query, perPage, source, repo);
+    if (graphqlCanAnswer()) return graphqlSearchPrs(query, perPage, source, repo);
     assertQuotaAvailable("search", true, credential);
     const resetAt = liveRestReading("search", Date.now(), credential)?.resetAt ?? null;
     throw new GithubRequestError(`GitHub search quota is held for interactive searches until ${resetAt}`, 429, [], "quota", "search", resetAt);
   }
   try {
-    return await withGithubUsageSource(source, () => restSearchPrs(query, perPage, repo));
+    return await withGithubUsageSource(source, () => restSearchPrs(query, perPage, repo, page));
   } catch (error) {
     const searchExhausted = error instanceof GithubRequestError && error.kind === "quota" && error.resource === "search";
-    if (!searchExhausted || !graphqlPoolAvailable(source, credential)) throw error;
+    if (!searchExhausted || !graphqlCanAnswer()) throw error;
     return graphqlSearchPrs(query, perPage, source, repo);
   }
 }
 
-function searchPullRequests(query: string, perPage: number, source: GithubUsageSource, repo?: string): Promise<RestPrSearchItem[]> {
-  if (!BACKGROUND_SOURCES.has(source)) return searchOnAvailablePool(query, perPage, source, repo);
-  return backgroundSearchLimit(() => searchOnAvailablePool(query, perPage, source, repo));
+function searchPullRequests(query: string, perPage: number, source: GithubUsageSource, repo?: string, page = 1): Promise<RestPrSearchItem[]> {
+  if (!BACKGROUND_SOURCES.has(source)) return searchOnAvailablePool(query, perPage, source, repo, page);
+  return backgroundSearchLimit(() => searchOnAvailablePool(query, perPage, source, repo, page));
 }
 
 function restSearchRepo(item: RestPrSearchItem): string {

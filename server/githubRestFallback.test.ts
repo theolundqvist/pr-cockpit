@@ -412,6 +412,56 @@ test("a REST inbox search skips the per-PR head and CI reads for PRs the caller 
   }
 });
 
+test("a REST inbox search reads every page, so open PRs past the first hundred stay in the inbox", async () => {
+  const dataDir = mkdtempSync(join(tmpdir(), "pr-cockpit-rest-search-pages-"));
+  try {
+    const script = `
+      const { mock } = await import("bun:test");
+      mock.module(${JSON.stringify(githubAuthModuleUrl)}, () => ({
+        githubAuthStatus: async () => ({ ok: true, state: "ready", login: "viewer", error: null, requiredScopes: [], missingScopes: [] }),
+        startGithubSetup: async () => ({ ok: true, state: "ready", login: "viewer", error: null, requiredScopes: [], missingScopes: [] }),
+        liveGithubToken: async () => "fixture-token",
+      }));
+      const github = await import(${JSON.stringify(githubModuleUrl)});
+      const reset = String(Math.ceil((Date.now() + 3_600_000) / 1000));
+      const pages = [];
+      globalThis.fetch = async (input) => {
+        const url = new URL(String(input));
+        if (url.pathname === "/graphql") {
+          return Response.json({ message: "API rate limit exceeded" }, { status: 403, headers: {
+            "x-ratelimit-resource": "graphql", "x-ratelimit-remaining": "0", "x-ratelimit-reset": reset,
+          } });
+        }
+        const headers = { "x-ratelimit-resource": "search", "x-ratelimit-remaining": "25" };
+        if (url.pathname !== "/search/issues") return Response.json({ message: "Not Found" }, { status: 404, headers });
+        const page = Number(url.searchParams.get("page") ?? 1);
+        pages.push(page);
+        const first = (page - 1) * 100 + 1;
+        const count = page === 1 ? 100 : page === 2 ? 59 : 0;
+        return Response.json({ items: Array.from({ length: count }, (_, index) => ({
+          number: first + index, title: "PR", updated_at: "2026-09-01T10:00:00Z", repository_url: "https://api.github.com/repos/acme/app",
+        })) }, { headers });
+      };
+      const hits = await github.searchOpenPrs(["acme/app"], () => ({ headRefOid: "a".repeat(40), ciState: "SUCCESS" }));
+      console.log(JSON.stringify({ pages, hits: hits.length, last: hits.at(-1).number }));
+    `;
+    const child = Bun.spawn([Bun.which("bun") ?? "bun", "-e", script], {
+      env: { ...Bun.env, COCKPIT_DATA_DIR: dataDir, COCKPIT_MOCK: "", COCKPIT_MOCK_DATA: "", COCKPIT_REPLICA_SSH_HOST: "", COCKPIT_PROXY: "" },
+      stdout: "pipe",
+      stderr: "pipe",
+    });
+    const [exitCode, stdout, stderr] = await Promise.all([
+      child.exited,
+      new Response(child.stdout).text(),
+      new Response(child.stderr).text(),
+    ]);
+    expect(exitCode, stderr).toBe(0);
+    expect(JSON.parse(stdout)).toEqual({ pages: [1, 2], hits: 159, last: 159 });
+  } finally {
+    rmSync(dataDir, { recursive: true, force: true });
+  }
+});
+
 test("a checks refresh over REST reads only the head's checks and keeps the rest of the detail", async () => {
   const dataDir = mkdtempSync(join(tmpdir(), "pr-cockpit-rest-checks-scope-"));
   try {
