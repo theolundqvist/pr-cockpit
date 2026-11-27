@@ -1210,7 +1210,7 @@ async function handlePrRows(url: URL): Promise<Response> {
 
 type PrLinkState = {
   title: string;
-  state: "open" | "draft" | "ordered" | "merged" | "closed";
+  state: "open" | "draft" | "approved" | "ordered" | "merged" | "closed";
   // Cockpit's Kitchen stage title, or "Burnt" when the order needs intervention.
   kitchen: string | null;
   ci: "passing" | "failing" | "running" | null;
@@ -1229,6 +1229,7 @@ function handlePrStates(url: URL): Response {
   const states: Record<string, PrLinkState> = {};
   const defaultBranches = new Map<string, string | null>();
   let failedMergeKeys: Set<string> | null = null;
+  let mergeApprovals: Set<string> | null = null;
   for (const { key, repo, number } of bulkDetailKeys(url)) {
     const tracked = getPr(repo, number);
     if (tracked) {
@@ -1236,6 +1237,7 @@ function handlePrStates(url: URL): Response {
       if (!defaultBranches.has(repo)) defaultBranches.set(repo, mirrorDefaultBranch(repo));
       const defaultBranch = defaultBranches.get(repo) ?? null;
       failedMergeKeys ??= replicaEnabled() ? replicaFailedMergeKeys() : listFailedMergeKeys();
+      mergeApprovals ??= safeMergeApprovalEnabled() ? listSafeMergeApprovalKeys() : new Set<string>();
       const pr = {
         state: tracked.state,
         labels,
@@ -1248,6 +1250,7 @@ function handlePrStates(url: URL): Response {
         state: tracked.state === "MERGED" ? "merged"
           : tracked.state === "CLOSED" ? "closed"
           : ordered(labels) ? "ordered"
+          : open && mergeApprovals.has(key) ? "approved"
           : tracked.is_draft === 1 ? "draft"
           : "open",
         kitchen: isBurnt(pr) ? "Burnt" : cookingStage(pr)?.title ?? null,

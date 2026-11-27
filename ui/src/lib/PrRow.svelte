@@ -1,5 +1,6 @@
 <script>
   import { DRAFT_PREFIX, isDraftPr } from "../../../shared/prGrouping.ts";
+  import { isApprovedForSafeMerge } from "./prRowActions.js";
   import { prefs } from "./prefs.svelte.js";
   import { relativeTime } from "./time.js";
   import Avatar from "./Avatar.svelte";
@@ -35,6 +36,7 @@
   } = $props();
 
   let now = $state(Date.now());
+  const approved = $derived(isApprovedForSafeMerge(pr, prefs.safeMergeApprovalEnabled));
   const orderStart = $derived(cooking && pr.labels?.some((label) => label.name.trim().toLowerCase() === "order")
     && pr.kitchenEnteredAt ? Date.parse(pr.kitchenEnteredAt) : NaN);
   const orderMinutes = $derived(Math.max(0, Math.floor((now - orderStart) / 60000)));
@@ -85,7 +87,11 @@
   {:else}
     <span class="row-badge-slot">
       {#if compact && pr.state === "OPEN" && status.label !== "draft"}
-        <span class="badge">{isDraftPr(pr) ? "draft" : "open"}</span>
+        {#if approved}
+          <span class="badge approved">approved</span>
+        {:else}
+          <span class="badge">{isDraftPr(pr) ? "draft" : "open"}</span>
+        {/if}
       {/if}
       <span class="row-badge badge {status.tone}">{status.label}</span>
     </span>
@@ -95,6 +101,7 @@
       {@render editor()}
     {:else}
     <div class="row-title">
+      {#if approved && !compact}<span class="badge approved row-draft">Approved</span>{/if}
       {#if isDraftPr(pr) && !compact}<span class="badge wait row-draft">Draft</span>{/if}
       <span class="row-title-text">{pr.title.startsWith(DRAFT_PREFIX) ? pr.title.slice(DRAFT_PREFIX.length) : pr.title}</span>
       {#if pr.rank != null}

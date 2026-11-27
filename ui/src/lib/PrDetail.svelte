@@ -28,9 +28,11 @@
     customAgent,
     fetchRepoLabels,
     fetchRepoUsers,
+    setMergeApproval,
     switchLocalBranch,
     repoQuickActions,
   } from "./api.js";
+  import { isApprovedForSafeMerge } from "./prRowActions.js";
   import { QUICK_ACTIONS_PATH, committedQuickActionsCache, resolveQuickActions, quickActionMutation } from "./quickActions.js";
   import { labelsAfterMutations } from "./appliedLabels.js";
   import { cockpitActionsHref } from "./githubLinks.js";
@@ -1688,17 +1690,35 @@
     return () => clearInterval(timer);
   });
 
+  let liveState = $derived(!!pr && pr.state.toUpperCase() === "OPEN");
+  let approvedForMerge = $derived(!!pr && liveState && isApprovedForSafeMerge(pr, prefs.safeMergeApprovalEnabled));
+  let mergeApprovalBusy = $state(false);
+
+  async function toggleMergeApproval() {
+    if (!pr || !liveState || !prefs.safeMergeApprovalEnabled || mergeApprovalBusy) return;
+    const next = !approvedForMerge;
+    mergeApprovalBusy = true;
+    try {
+      const confirmed = await setMergeApproval(repo, number, next);
+      if (pr) pr = { ...pr, approvedForSafeMerge: confirmed };
+    } catch (err) {
+      mergeFlash.show(err instanceof Error ? err.message : `Couldn't ${next ? "approve" : "revoke approval for"} PR.`);
+    } finally {
+      mergeApprovalBusy = false;
+    }
+  }
+
   let stateChip = $derived.by(() => {
     if (!pr) return { label: "", tone: "wait" };
     const s = pr.state.toUpperCase();
     if (s === "MERGED") return { label: "merged", tone: "merged" };
     if (s === "CLOSED") return { label: "closed", tone: "closed" };
     if (appliedLabels.has("order")) return { label: "ordered", tone: "wait" };
+    if (approvedForMerge) return { label: "approved", tone: "approved" };
     if (pr.isDraft) return { label: "draft", tone: "wait" };
     return { label: "open", tone: "ready" };
   });
 
-  let liveState = $derived(!!pr && pr.state.toUpperCase() === "OPEN");
   let mergedState = $derived(!!pr && pr.state.toUpperCase() === "MERGED");
   let canReview = $derived(!mergedState && !pr?.viewerIsAuthor);
   let onLocalBranch = $derived(!!pr && pr.localBranch === pr.headRefName);
@@ -3186,6 +3206,27 @@
           {/if}
           {#if liveState || (pr.reviewDecision === "APPROVED" && primaryApprover)}
             <div class="pr-head-statuses">
+              {#if liveState && prefs.safeMergeApprovalEnabled}
+                <button
+                  type="button"
+                  class="approval-summary safe-merge-approve"
+                  class:approved={approvedForMerge}
+                  data-event="safe-merge-approval"
+                  aria-pressed={approvedForMerge}
+                  disabled={mergeApprovalBusy}
+                  title={approvedForMerge ? "Approved for safe merge — click to revoke" : "Mark approved for safe merge"}
+                  onclick={toggleMergeApproval}
+                >
+                  <span class="approval-summary-icon" aria-hidden="true">
+                    {#if approvedForMerge}
+                      <svg class="approval-check" viewBox="0 0 14 14"><circle cx="7" cy="7" r="6.5"></circle><path d="m3.9 7.1 2 2 4.25-4.25"></path></svg>
+                    {:else}
+                      <svg viewBox="0 0 16 16"><circle cx="8" cy="8" r="6.25"></circle><path d="m5.25 8.1 1.9 1.9 3.6-3.7"></path></svg>
+                    {/if}
+                  </span>
+                  <span>{mergeApprovalBusy ? "Saving…" : approvedForMerge ? "Approved" : "Approve"}</span>
+                </button>
+              {/if}
               {#if liveState && pr.reviewDecision === "REVIEW_REQUIRED"}
                 <button
                   type="button"
@@ -5957,6 +5998,28 @@
   }
   .approval-summary.approved .approval-summary-icon {
     color: var(--ready);
+  }
+  .approval-summary.safe-merge-approve .approval-summary-icon {
+    color: var(--approved);
+  }
+  .approval-summary.safe-merge-approve.approved {
+    background: var(--approved-bg);
+    color: var(--approved);
+    box-shadow: 0 0 0 1px color-mix(in srgb, var(--native-blue) 35%, transparent);
+    font-weight: 500;
+  }
+  .approval-summary.safe-merge-approve.approved .approval-summary-icon {
+    color: var(--native-blue);
+  }
+  @media (hover: hover) and (pointer: fine) {
+    button.approval-summary.safe-merge-approve:hover {
+      background: var(--approved-bg);
+      color: var(--approved);
+    }
+    button.approval-summary.safe-merge-approve.approved:hover {
+      background: color-mix(in srgb, var(--native-blue) 18%, var(--bg));
+      color: var(--approved);
+    }
   }
   .approval-summary .approval-check circle {
     fill: currentColor;

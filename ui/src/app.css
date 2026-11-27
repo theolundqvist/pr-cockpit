@@ -91,6 +91,8 @@
   --review-bg: color-mix(in srgb, var(--native-orange) 10%, var(--bg));
   --ready: color-mix(in srgb, var(--native-green) 52%, var(--text));
   --ready-bg: color-mix(in srgb, var(--native-green) 9%, var(--bg));
+  --approved: color-mix(in srgb, var(--native-blue) 68%, var(--text));
+  --approved-bg: color-mix(in srgb, var(--native-blue) 10%, var(--bg));
   --wait: color-mix(in srgb, var(--native-gray) 70%, var(--text));
   --wait-bg: color-mix(in srgb, var(--native-gray) 9%, var(--bg));
   --merged: color-mix(in srgb, var(--native-purple) 68%, var(--text));
@@ -213,6 +215,8 @@
   --review-bg: color-mix(in srgb, var(--native-orange) 13%, var(--bg));
   --ready: color-mix(in srgb, var(--native-green) 78%, var(--text));
   --ready-bg: color-mix(in srgb, var(--native-green) 13%, var(--bg));
+  --approved: color-mix(in srgb, var(--native-blue) 82%, var(--text));
+  --approved-bg: color-mix(in srgb, var(--native-blue) 14%, var(--bg));
   --wait: color-mix(in srgb, var(--native-gray) 78%, var(--text));
   --wait-bg: color-mix(in srgb, var(--native-gray) 12%, var(--bg));
   --merged: color-mix(in srgb, var(--native-purple) 82%, var(--text));
@@ -406,6 +410,10 @@ kbd {
 .badge.ready {
   color: var(--ready);
   background: var(--ready-bg);
+}
+.badge.approved {
+  color: var(--approved);
+  background: var(--approved-bg);
 }
 .badge.wait {
   color: var(--wait);
