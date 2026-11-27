@@ -5,13 +5,31 @@ describe("prcockpit protocol argv", () => {
   test("keeps the raw desktop-entry URL and routes it through the canonical parser", () => {
     const url = "prcockpit://pr/scape-app/scape/123";
     expect(protocolArgFromArgv(["electron", "/runtime/shell", url])).toBe(url);
-    expect(protocolAction(url)).toEqual({ type: "open-pr", owner: "scape-app", repo: "scape", number: "123", comment: null });
+    expect(protocolAction(url)).toEqual({ type: "open-pr", owner: "scape-app", repo: "scape", number: "123", comment: null, tab: null });
     expect(deepLinkHash(url)).toBe("#/pr/scape-app/scape/123");
   });
 
   test("carries one comment target into the PR route", () => {
     expect(deepLinkHash("prcockpit://pr/acme/widgets/12?comment=discussion_r4348303060")).toBe("#/pr/acme/widgets/12?comment=discussion_r4348303060");
     expect(deepLinkHash("prcockpit://pr/acme/widgets/12?comment=issuecomment-7")).toBe("#/pr/acme/widgets/12?comment=issuecomment-7");
+  });
+
+  test.each([
+    ["prcockpit://github.com/acme/widgets/pull/12", "#/pr/acme/widgets/12"],
+    ["prcockpit://https://github.com/acme/widgets/pull/12", "#/pr/acme/widgets/12"],
+    ["prcockpit:https://www.github.com/acme/widgets/pull/12/", "#/pr/acme/widgets/12"],
+    ["prcockpit://github.com/acme/widgets/pull/12/files", "#/pr/acme/widgets/12/files"],
+    ["prcockpit://github.com/acme/widgets/pull/12/changes/abc123..def456", "#/pr/acme/widgets/12/files"],
+    ["prcockpit://github.com/acme/widgets/pull/12/checks?check_run_id=9", "#/pr/acme/widgets/12/actions"],
+    ["prcockpit://github.com/acme/widgets/pull/12/commits/0123abc", "#/pr/acme/widgets/12"],
+    ["prcockpit://github.com/acme/widgets/pull/12#discussion_r4348303060", "#/pr/acme/widgets/12?comment=discussion_r4348303060"],
+    ["prcockpit://https://github.com/acme/widgets/pull/12?w=1#issuecomment-7", "#/pr/acme/widgets/12?comment=issuecomment-7"],
+    ["prcockpit://github.com/acme/widgets/pull/12/files#r55", "#/pr/acme/widgets/12/files?comment=discussion_r55"],
+    ["prcockpit://github.com/acme/widgets/pull/12/files#diff-0a1b", "#/pr/acme/widgets/12/files"],
+    ["prcockpit://github.com/acme/widgets/pull/12/checks#pullrequestreview-3", "#/pr/acme/widgets/12?comment=pullrequestreview-3"],
+  ])("opens the PR a GitHub URL names: %s", (url, hash) => {
+    expect(protocolAction(url)?.type).toBe("open-pr");
+    expect(deepLinkHash(url)).toBe(hash);
   });
 
   test("parses exact prcockpit://main as a focus action that never navigates", () => {
@@ -41,6 +59,16 @@ describe("prcockpit protocol argv", () => {
     "prcockpit://pr/scape-app/scape/-1",
     "prcockpit://pr/scape-app/scape/01",
     "prcockpit://pr/scape-app/scape/1.5",
+    "prcockpit://github.com/acme/widgets/issues/12",
+    "prcockpit://github.com/acme/widgets/pull/0",
+    "prcockpit://github.com/acme/widgets/pull/12abc",
+    "prcockpit://github.com/acme/pull/12",
+    "prcockpit://github.com.example.com/acme/widgets/pull/12",
+    "prcockpit://user@github.com/acme/widgets/pull/12",
+    "prcockpit://https://user@github.com/acme/widgets/pull/12",
+    "prcockpit://gist.github.com/acme/widgets/pull/12",
+    "prcockpit://example.com/acme/widgets/pull/12",
+    "https://github.com/acme/widgets/pull/12",
   ])("rejects invalid protocol input %s", (url) => {
     expect(protocolAction(url)).toBeNull();
     expect(deepLinkHash(url)).toBeNull();

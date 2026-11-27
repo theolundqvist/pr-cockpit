@@ -2,8 +2,25 @@ const PR_REF_PART_RE = /^[A-Za-z0-9_.-]+$/;
 const PR_NUMBER_RE = /^[1-9][0-9]*$/;
 // The renderer's comment-link grammar (ui/src/lib/commentTarget.js): `?comment=` names one comment.
 const COMMENT_QUERY_RE = /^\?comment=(?:discussion_r|issuecomment-|pullrequestreview-)[1-9][0-9]*$/;
+const COMMENT_TOKEN_RE = /^(?:discussion_r|issuecomment-|pullrequestreview-)[1-9][0-9]*$/;
+// A GitHub pull request URL behind the scheme, with or without its own https://. The subpage picks the
+// tab, a comment fragment becomes the target (Files names review comments `#r<id>`), and the rest is dropped.
+const GITHUB_PR_RE = /^prcockpit:(?:\/\/)?(?:https?:\/\/)?(?:www\.)?github\.com\/([A-Za-z0-9_.-]+)\/([A-Za-z0-9_.-]+)\/pull\/([1-9][0-9]*)(?:\/([A-Za-z]*)[^?#]*)?(?:\?[^#]*)?(?:#(.*))?$/i;
+const GITHUB_PAGE_TABS = { files: "files", changes: "files", checks: "actions" };
+
+function githubPrAction(url) {
+  const match = url.match(GITHUB_PR_RE);
+  if (!match) return null;
+  const [, owner, repo, number, page = "", fragment = ""] = match;
+  const tab = GITHUB_PAGE_TABS[page.toLowerCase()] ?? null;
+  const token = fragment.replace(/^r(?=[1-9])/, "discussion_r");
+  return { type: "open-pr", owner, repo, number, comment: COMMENT_TOKEN_RE.test(token) ? token : null, tab };
+}
 
 function protocolAction(url) {
+  if (typeof url !== "string") return null;
+  const github = githubPrAction(url);
+  if (github) return github;
   let parsed;
   try {
     parsed = new URL(url);
@@ -25,14 +42,16 @@ function protocolAction(url) {
   if (!match) return null;
   const [, owner, repo, number] = match;
   return PR_REF_PART_RE.test(owner) && PR_REF_PART_RE.test(repo) && PR_NUMBER_RE.test(number)
-    ? { type: "open-pr", owner, repo, number, comment: parsed.search ? parsed.search.slice("?comment=".length) : null }
+    ? { type: "open-pr", owner, repo, number, comment: parsed.search ? parsed.search.slice("?comment=".length) : null, tab: null }
     : null;
 }
 
 function deepLinkHash(url) {
   const action = protocolAction(url);
   if (action?.type !== "open-pr") return null;
-  return `#/pr/${action.owner}/${action.repo}/${action.number}${action.comment ? `?comment=${action.comment}` : ""}`;
+  // The Actions route's query is its own run selector, so a comment target opens on Conversation.
+  const tab = action.comment && action.tab === "actions" ? null : action.tab;
+  return `#/pr/${action.owner}/${action.repo}/${action.number}${tab ? `/${tab}` : ""}${action.comment ? `?comment=${action.comment}` : ""}`;
 }
 
 function protocolArgFromArgv(argv) {

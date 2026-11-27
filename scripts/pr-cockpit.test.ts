@@ -633,6 +633,67 @@ test("jobs and logs activate the lease before their cache-only GET", async () =>
   }
 });
 
+test("GitHub pull request URLs name the same PR as owner/repo#N", async () => {
+  const paths: string[] = [];
+  const server = Bun.serve({
+    port: 0,
+    fetch(request) {
+      paths.push(new URL(request.url).pathname);
+      return new Response("cached\n");
+    },
+  });
+  try {
+    for (const ref of [
+      "https://github.com/owner/repo/pull/17",
+      "https://github.com/owner/repo/pull/17/files#r55",
+      "github.com/owner/repo/pull/17/commits?w=1",
+      "prcockpit://https://github.com/owner/repo/pull/17#issuecomment-7",
+    ]) {
+      const process = Bun.spawn([join(import.meta.dir, "pr-cockpit"), ref, "--diff"], {
+        env: { ...Bun.env, COCKPIT_PORT: String(server.port) },
+        stdout: "pipe",
+        stderr: "pipe",
+      });
+      expect(await process.exited).toBe(0);
+    }
+    expect(new Set(paths)).toEqual(new Set(["/api/agent/pr/owner/repo/17/diff"]));
+    expect(paths).toHaveLength(4);
+
+    for (const ref of ["https://github.com/owner/repo/issues/17", "https://example.com/owner/repo/pull/17"]) {
+      const process = Bun.spawn([join(import.meta.dir, "pr-cockpit"), ref], {
+        env: { ...Bun.env, COCKPIT_PORT: String(server.port) },
+        stdout: "pipe",
+        stderr: "pipe",
+      });
+      expect(await process.exited).toBe(2);
+    }
+  } finally {
+    server.stop(true);
+  }
+});
+
+test("open hands the desktop app a protocol link that keeps the GitHub tab and comment", async () => {
+  const dir = mkdtempSync(join(tmpdir(), "pr-cockpit-open-"));
+  const opened = join(dir, "opened");
+  for (const opener of ["open", "xdg-open"]) {
+    writeFileSync(join(dir, opener), `#!/usr/bin/env bash\nprintf '%s\\n' "$@" >> ${JSON.stringify(opened)}\n`);
+    chmodSync(join(dir, opener), 0o755);
+  }
+  try {
+    for (const ref of ["https://github.com/owner/repo/pull/17/files#r55", "owner/repo#17", "https://github.com/owner/repo/issues/17"]) {
+      const process = Bun.spawn([join(import.meta.dir, "pr-cockpit"), "open", ref], {
+        env: { ...Bun.env, PATH: `${dir}:${Bun.env.PATH}` },
+        stdout: "pipe",
+        stderr: "pipe",
+      });
+      expect(await process.exited).toBe(ref.includes("issues") ? 2 : 0);
+    }
+    expect(readFileSync(opened, "utf8")).toBe("prcockpit://github.com/owner/repo/pull/17/files#r55\nprcockpit://pr/owner/repo/17\n");
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
 test("cache-run requests one Actions run through the trusted local endpoint", async () => {
   const requests: Array<{ method: string; path: string; trusted: string | null }> = [];
   const server = Bun.serve({

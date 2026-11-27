@@ -55,6 +55,12 @@ The search panel uses its own connection pool, so pending main-window requests c
 
 ![Searching for a public rust-lang/rust pull request from the desktop and opening it in PR Cockpit](docs/screenshots/landing-search.gif)
 
+### Open a PR from a link
+
+`prcockpit://pr/owner/repo/123` opens a PR in the desktop app, and so does a GitHub PR URL behind the scheme: `prcockpit://github.com/owner/repo/pull/123` or `prcockpit://https://github.com/owner/repo/pull/123`. `/files` and `/changes` open Files, `/checks` opens Actions, and other subpages such as `/commits` open the conversation. A comment fragment (`#discussion_r…`, `#issuecomment-…`, `#pullrequestreview-…`, or Files' `#r…`) jumps to that comment. Paste any of these forms, or a plain `https://github.com/…/pull/123` URL, into search to open it, or run `pr-cockpit open <url>`. Every `pr-cockpit` command also accepts a GitHub PR URL wherever it takes `owner/repo#123`.
+
+Chat apps link only `http(s)` URLs, and the operating system sends `https://github.com` links to the browser, not to an app. For a clickable link, `http://127.0.0.1:4820/open/github.com/owner/repo/pull/123` (or `/open/pr/owner/repo/123`) redirects to the app; use your `COCKPIT_PORT`. To send GitHub PR pages you open in the browser to Cockpit, add a rule to a redirect extension such as [Redirector](https://einaregilsson.com/redirector/): match `^https://github\.com/([^/]+/[^/]+/pull/\d+.*)$` as a regular expression and redirect to `http://127.0.0.1:4820/open/github.com/$1`. The rule also catches Cockpit's own **Open on GitHub**, so limit it to the repositories you review in Cockpit or turn it off when you need GitHub's page.
+
 ### Read the change, then follow the details
 
 Diffs, threads, checks, and file history live in the same review workspace. Short diffs render without scrolling, including in tall windows. The header shows Closed or Merged even if the PR retains its draft flag. The PR check summary uses the latest workflow run and job attempt; earlier runs remain in Actions history. Press <kbd>x</kbd> to cycle **All files → Hide tests/generated → Only tests/generated**, keeping viewed marks. Generated files include `.generated.` names and committed `.gitattributes` rules marked `linguist-generated`; nested rules and overrides follow the reviewed revision. The default filter follows Settings.

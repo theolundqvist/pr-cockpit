@@ -15,8 +15,12 @@ Usage:
   pr-cockpit reply REF THREAD --body-file FILE
   pr-cockpit merge REF [--method squash|merge|rebase] [--force]
   pr-cockpit COMMAND REF [COMMAND_OPTIONS]
+  pr-cockpit open REF
   pr-cockpit update
   pr-cockpit status
+
+REF is OWNER/REPO#N, pr://OWNER/REPO/N, or a GitHub pull request URL such as
+https://github.com/OWNER/REPO/pull/N/files#r123.
 
 Mutation commands:
   comment              post a PR comment from --body-file
@@ -43,6 +47,7 @@ Mutation commands:
   request-reviewers, unrequest-reviewers
 
 Other commands:
+  open REF             show the PR in the desktop app, on the tab and comment a GitHub URL names
   listen [REF]         wait for substantive cached state to change, print it, then exit;
                        exits 124 after --timeout without a change
   cache-run REF RUN_ID fetch one Actions run and retain its unsuccessful logs; REF may be OWNER/REPO
@@ -159,6 +164,26 @@ if [[ "${1:-}" = "profile" ]]; then
   exit
 fi
 
+
+# A GitHub pull request URL, also without its scheme or behind prcockpit://; group 7 keeps its subpage and comment fragment.
+github_ref_pattern='^(prcockpit:(//)?)?(https?://)?(www\.)?github\.com/([A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+)/pull/([1-9][0-9]*)([/?#].*)?$'
+
+if [[ "${1:-}" = "open" ]]; then
+  cli_command="open"
+  [[ "$#" -eq 2 ]] || usage
+  if [[ "$2" =~ $github_ref_pattern ]]; then
+    link="prcockpit://github.com/${BASH_REMATCH[5]}/pull/${BASH_REMATCH[6]}${BASH_REMATCH[7]}"
+  elif [[ "$2" =~ ^(pr://)?([A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+)[/#]([1-9][0-9]*)$ ]]; then
+    link="prcockpit://pr/${BASH_REMATCH[2]}/${BASH_REMATCH[3]}"
+  else
+    usage
+  fi
+  if [[ "$(uname -s)" == "Darwin" ]]; then
+    exec open "$link"
+  fi
+  command -v xdg-open >/dev/null || { echo "pr-cockpit: open needs the desktop app and xdg-open" >&2; exit 1; }
+  exec xdg-open "$link"
+fi
 
 if [[ "${1:-}" = "status" ]]; then
   cli_command="status"
@@ -761,6 +786,9 @@ case "$ref" in
     if [[ "$ref" =~ $repo_hash_ref_pattern ]]; then
       repo=${BASH_REMATCH[1]}
       number=${BASH_REMATCH[2]}
+    elif [[ "$ref" =~ $github_ref_pattern ]]; then
+      repo=${BASH_REMATCH[5]}
+      number=${BASH_REMATCH[6]}
     else
       usage
     fi

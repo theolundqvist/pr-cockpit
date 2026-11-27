@@ -2,7 +2,10 @@
 // token as `?comment=`, so permalinks, prcockpit:// deep links, and in-app links share one grammar.
 const TARGET_RE = /^(discussion_r|issuecomment-|pullrequestreview-)([1-9][0-9]*)$/;
 const KINDS = { "discussion_r": "review-comment", "issuecomment-": "issue-comment", "pullrequestreview-": "review" };
-const GITHUB_PR_RE = /^https:\/\/github\.com\/([^/?#]+)\/([^/?#]+)\/pull\/(\d+)(\/(?:files|changes))?(?:\?[^#]*)?(?:#(.*))?$/;
+// A GitHub pull request page, also pasted without its scheme or behind prcockpit://.
+const GITHUB_PR_RE = /^(?:prcockpit:(?:\/\/)?)?(?:https?:\/\/)?(?:www\.)?github\.com\/([A-Za-z0-9_.-]+)\/([A-Za-z0-9_.-]+)\/pull\/([1-9][0-9]*)(?:\/([A-Za-z]*)[^?#]*)?(?:\?[^#]*)?(?:#(.*))?$/i;
+const COCKPIT_PR_RE = /^prcockpit:\/\/pr\/([A-Za-z0-9_.-]+)\/([A-Za-z0-9_.-]+)\/([1-9][0-9]*)(?:\?comment=([^&#]+))?$/i;
+const PAGE_TABS = { files: "files", changes: "files", checks: "actions" };
 
 /** @returns {{ kind: "review-comment" | "issue-comment" | "review", id: number, token: string } | null} */
 export function parseCommentTarget(token) {
@@ -10,19 +13,44 @@ export function parseCommentTarget(token) {
   return match ? { kind: KINDS[match[1]], id: Number(match[2]), token } : null;
 }
 
-export function prHash(repo, number, target = null) {
-  return `#/pr/${repo}/${number}${target ? `?comment=${target.token}` : ""}`;
+// The Actions route's query is its own run selector, so a comment target opens on Conversation.
+export function prHash(repo, number, target = null, tab = null) {
+  const page = tab && !(target && tab === "actions") ? `/${tab}` : "";
+  return `#/pr/${repo}/${number}${page}${target ? `?comment=${target.token}` : ""}`;
 }
 
-// In-app route for a github.com pull request link, keeping a comment fragment as its target. The
-// Files view names a review comment `#r<id>`; a Files link without one stays a GitHub link.
-export function prLinkHash(href) {
-  const match = href.match(GITHUB_PR_RE);
+// The PR a pasted GitHub or prcockpit:// link names. `page` is GitHub's subpage (files, commits, checks);
+// `tab` is the Cockpit tab it maps to, and a comment fragment (Files names one `#r<id>`) is the target.
+export function parsePrLink(text) {
+  const link = typeof text === "string" ? text.trim() : "";
+  const cockpit = link.match(COCKPIT_PR_RE);
+  if (cockpit) {
+    const [, owner, repo, number, token] = cockpit;
+    return { repo: `${owner}/${repo}`, number: Number(number), page: "", tab: null, target: parseCommentTarget(token) };
+  }
+  const match = link.match(GITHUB_PR_RE);
   if (!match) return null;
-  const [, owner, repo, number, filesPath, fragment = ""] = match;
-  const target = parseCommentTarget(fragment.replace(/^r(?=\d)/, "discussion_r"));
-  if (filesPath && !target) return null;
-  return prHash(`${owner}/${repo}`, number, target);
+  const [, owner, repo, number, page = "", fragment = ""] = match;
+  const subpage = page.toLowerCase();
+  return {
+    repo: `${owner}/${repo}`,
+    number: Number(number),
+    page: subpage,
+    tab: PAGE_TABS[subpage] ?? null,
+    target: parseCommentTarget(fragment.replace(/^r(?=\d)/, "discussion_r")),
+  };
+}
+
+export function prLinkRoute(link) {
+  return prHash(link.repo, link.number, link.target, link.tab);
+}
+
+// In-app route for a github.com pull request link in rendered Markdown, keeping a comment fragment as
+// its target. Other subpages, and a Files link without a comment, stay GitHub links.
+export function prLinkHash(href) {
+  const link = /^https?:\/\//i.test(href) ? parsePrLink(href) : null;
+  if (!link || (link.page && !(link.tab === "files" && link.target))) return null;
+  return prHash(link.repo, link.number, link.target);
 }
 
 // The review thread holding a review comment, or the issue comment or review a target names, in a

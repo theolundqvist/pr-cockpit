@@ -540,6 +540,28 @@ describe("PR link bridge", () => {
 
     expect(response.status).toBe(400);
   });
+
+  test.each([
+    ["/open/github.com/example-org/webapp/pull/5950", "prcockpit://github.com/example-org/webapp/pull/5950"],
+    ["/open/https://github.com/example-org/webapp/pull/5950/files", "prcockpit://github.com/example-org/webapp/pull/5950/files"],
+    ["/open/github.com/example-org/webapp/pull/5950/commits/0123abc?w=1", "prcockpit://github.com/example-org/webapp/pull/5950/commits"],
+  ])("redirects a GitHub PR page path %s to the app protocol", async (path, location) => {
+    const response = await fetchHandler(new Request(`http://127.0.0.1:4820${path}`));
+
+    expect(response.status).toBe(302);
+    expect(response.headers.get("location")).toBe(location);
+  });
+
+  test.each([
+    "/open/github.com/example-org/webapp/issues/5950",
+    "/open/github.com/example-org/webapp/pull/0",
+    "/open/github.com/example-org/web%22app/pull/5950",
+    "/open/github.com/example-org/webapp/pull/5950/fi%3Ales",
+  ])("rejects a malformed GitHub PR page path %s", async (path) => {
+    const response = await fetchHandler(new Request(`http://127.0.0.1:4820${path}`));
+
+    expect(response.status).toBe(400);
+  });
 });
 
 describe("agent PR summary", () => {

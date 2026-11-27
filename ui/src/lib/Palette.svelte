@@ -6,6 +6,7 @@
   import { prKey } from "./prKey.js";
   import { pageNavigationResults } from "./navigationShortcuts.js";
   import { isOpenState, paletteTokens, rankByNumber } from "./paletteRank.js";
+  import { parsePrLink, prLinkRoute } from "./commentTarget.js";
   import Kbd from "./Kbd.svelte";
 
   let { standalone = false } = $props();
@@ -35,6 +36,23 @@
   const resultKey = (result) => result.kind === "command" ? `command:${result.id}` : prKey(result);
 
   let tokens = $derived(paletteTokens(query));
+  let link = $derived(parsePrLink(query));
+
+  // A pasted GitHub or prcockpit:// PR link is one exact result, opened on the tab and comment it names.
+  let linkResult = $derived.by(() => {
+    if (!link) return null;
+    const repo = link.repo.toLowerCase();
+    const known = [...cached, ...indexed].find((pr) => pr.repo.toLowerCase() === repo && pr.number === link.number);
+    return {
+      repo: known?.repo ?? link.repo,
+      number: link.number,
+      title: known?.title ?? link.repo,
+      open: known ? isOpenState(known.state) : true,
+      chip: known ? stateChip(known.state, known.isDraft) : { label: "link", tone: "wait" },
+      rankTone: known ? RANK_TONE[known.needsMeRank] ?? null : null,
+      hash: prLinkRoute(link),
+    };
+  });
 
   let instant = $derived.by(() => {
     const rows = tokens.length
@@ -67,6 +85,7 @@
   });
 
   let results = $derived.by(() => {
+    if (linkResult) return [linkResult];
     const commands = pageNavigationResults(query);
     const seen = new Set();
     const prs = [];
@@ -93,7 +112,7 @@
 
   $effect(() => {
     const q = query.trim();
-    if (!open || !q) {
+    if (!open || !q || link) {
       searchToken = {};
       live = [];
       return;
@@ -172,7 +191,7 @@
       location.hash = `#/palette/go/${result.repo}/${result.number}`;
       return;
     }
-    location.hash = `#/pr/${result.repo}/${result.number}`;
+    location.hash = result.hash ?? `#/pr/${result.repo}/${result.number}`;
     close();
   }
 
@@ -188,7 +207,7 @@
       location.hash = `#/palette/window/${result.repo}/${result.number}`;
       return;
     }
-    const hash = `#/pr/${result.repo}/${result.number}`;
+    const hash = result.hash ?? `#/pr/${result.repo}/${result.number}`;
     if (window.cockpitShell?.openWindow) window.cockpitShell.openWindow(hash);
     else window.open(`${location.pathname}${hash}`, "_blank");
     close();

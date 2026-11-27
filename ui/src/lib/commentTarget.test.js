@@ -1,5 +1,5 @@
 import { describe, expect, test } from "bun:test";
-import { locateCommentTarget, parseCommentTarget, prLinkHash, threadOpensInFiles } from "./commentTarget.js";
+import { locateCommentTarget, parseCommentTarget, parsePrLink, prLinkHash, prLinkRoute, threadOpensInFiles } from "./commentTarget.js";
 
 describe("GitHub pull request links", () => {
   test("keep a comment permalink as the route's target", () => {
@@ -21,6 +21,25 @@ describe("GitHub pull request links", () => {
     expect(prLinkHash("https://github.com/acme/widgets/pull/12/commits")).toBeNull();
     expect(prLinkHash("https://github.com/acme/widgets/issues/12#issuecomment-77")).toBeNull();
     expect(prLinkHash("https://example.com/acme/widgets/pull/12#issuecomment-77")).toBeNull();
+  });
+
+  test("pasted links open the PR on the tab and comment they name", () => {
+    const route = (text) => {
+      const link = parsePrLink(text);
+      return link && prLinkRoute(link);
+    };
+    expect(route("  https://github.com/acme/widgets/pull/12\n")).toBe("#/pr/acme/widgets/12");
+    expect(route("github.com/acme/widgets/pull/12/files")).toBe("#/pr/acme/widgets/12/files");
+    expect(route("https://github.com/acme/widgets/pull/12/files#r55")).toBe("#/pr/acme/widgets/12/files?comment=discussion_r55");
+    expect(route("https://github.com/acme/widgets/pull/12/commits/0123abc")).toBe("#/pr/acme/widgets/12");
+    expect(route("https://github.com/acme/widgets/pull/12/checks?check_run_id=9")).toBe("#/pr/acme/widgets/12/actions");
+    expect(route("https://github.com/acme/widgets/pull/12/checks#issuecomment-7")).toBe("#/pr/acme/widgets/12?comment=issuecomment-7");
+    expect(route("prcockpit://https://github.com/acme/widgets/pull/12#discussion_r4")).toBe("#/pr/acme/widgets/12?comment=discussion_r4");
+    expect(route("prcockpit://github.com/acme/widgets/pull/12")).toBe("#/pr/acme/widgets/12");
+    expect(route("prcockpit://pr/acme/widgets/12?comment=issuecomment-7")).toBe("#/pr/acme/widgets/12?comment=issuecomment-7");
+    expect(parsePrLink("acme/widgets#12")).toBeNull();
+    expect(parsePrLink("https://github.com/acme/widgets/pull/12 fix flaky test")).toBeNull();
+    expect(parsePrLink("https://github.com.example.com/acme/widgets/pull/12")).toBeNull();
   });
 
   test("accept only positive decimal comment ids", () => {

@@ -233,8 +233,28 @@ function localBranchFor(repo: string): string | null {
   return mockGithub?.localBranch(repo) ?? localCheckoutBranchFor(repo);
 }
 
+function protocolRedirect(location: string): Response {
+  return new Response(null, { status: 302, headers: { location, "cache-control": "no-store" } });
+}
+
+// `/open/github.com/<owner>/<repo>/pull/<N>[/<page>]`, also with `https:` before the host: the target for a
+// browser rule that sends GitHub PR pages to the app. The browser carries a comment fragment across the redirect.
+function handleOpenGithubPr(parts: string[]): Response | null {
+  const path = /^https?:$/i.test(parts[1] ?? "") ? parts.slice(2) : parts.slice(1);
+  if (!/^(?:www\.)?github\.com$/i.test(path[0] ?? "")) return null;
+  const [, owner = "", repo = "", kind, number = "", page] = path;
+  const repoPart = /^[A-Za-z0-9_.-]+$/;
+  if (!repoPart.test(owner) || !repoPart.test(repo) || kind !== "pull" || !/^[1-9][0-9]*$/.test(number) || (page !== undefined && !/^[A-Za-z]+$/.test(page))) {
+    return new Response("invalid PR link", { status: 400 });
+  }
+  return protocolRedirect(`prcockpit://github.com/${owner}/${repo}/pull/${number}${page ? `/${page}` : ""}`);
+}
+
 function handleOpenPr(parts: string[]): Response | null {
-  if (parts.length !== 5 || parts[0] !== "open" || parts[1] !== "pr") return null;
+  if (parts[0] !== "open") return null;
+  const github = handleOpenGithubPr(parts);
+  if (github) return github;
+  if (parts.length !== 5 || parts[1] !== "pr") return null;
 
   let owner: string;
   let repo: string;
@@ -250,13 +270,7 @@ function handleOpenPr(parts: string[]): Response | null {
     return new Response("invalid PR link", { status: 400 });
   }
 
-  return new Response(null, {
-    status: 302,
-    headers: {
-      location: `prcockpit://pr/${owner}/${repo}/${number}`,
-      "cache-control": "no-store",
-    },
-  });
+  return protocolRedirect(`prcockpit://pr/${owner}/${repo}/${number}`);
 }
 
 async function handleOnboardingRepos(): Promise<Response> {
