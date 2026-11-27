@@ -1,7 +1,7 @@
 import { beforeEach, describe, expect, setSystemTime, spyOn, test } from "bun:test";
 import { buildFetchHandler as buildLiveFetchHandler, buildPrAgentSummary, checkoutTargetFor, formatPrAgentSummary, mergeabilityNeedsRefresh, normalizeAgentMutation, reviewThreadHandle, snapshotStatus, statsExcludingFiles, trackedDetailIsStale } from "./http.ts";
 import { GithubRequestError, StalePrHeadError, githubUserFallbacks, type PrDetail } from "./github.ts";
-import { db, getCachedPrDetail, getPr, getSetting, listRunJobs, markActionsLeaseBootstrapped, markWorkflowRunJobsFetched, recordPrWebhookActivity, renewActionsLease, saveDiff, saveFileContents, saveRunJobLog, setSafeMergeApproval, setSetting, upsertCachedPrDetail, upsertPr, upsertPrIndex, upsertRunJob, upsertWorkflowRun } from "./db.ts";
+import { db, getCachedPrDetail, getPr, getSetting, listRunJobs, markActionsLeaseBootstrapped, markWorkflowRunJobsFetched, recordPrWebhookActivity, renewActionsLease, saveDiff, saveFileContents, saveRunJobLog, setReviewHandoff, setSafeMergeApproval, setSetting, upsertCachedPrDetail, upsertPr, upsertPrIndex, upsertRunJob, upsertWorkflowRun } from "./db.ts";
 import { testMatcher } from "../ui/src/lib/testPath.js";
 import { setRendererInvalidationPublisher, type RendererInvalidation } from "./rendererInvalidation.ts";
 import { mkdtempSync, mkdirSync, realpathSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
@@ -2641,6 +2641,43 @@ describe("PR states", () => {
       db.query("DELETE FROM pr_merge_approvals WHERE repo = ?").run(repo);
       if (prevSetting === null) db.query("DELETE FROM settings WHERE key = 'safe_merge_approval_enabled'").run();
       else setSetting("safe_merge_approval_enabled", prevSetting);
+    }
+  });
+
+  test("reports ready when the current head is marked ready for review and omits it for stale, ordered, or terminal PRs", async () => {
+    const repo = "cockpit-test/pr-states-ready";
+    const fetchedAt = new Date().toISOString();
+    const headSha = "a".repeat(40);
+    const staleSha = "b".repeat(40);
+    const tracked = (number: number, fields: Record<string, unknown>, labels: string[] = [], detailOverrides: Record<string, unknown> = {}) => {
+      const row = { ...trackedPrRow({ repo, number, fetchedAt }), ...fields };
+      row.detail_json = JSON.stringify({ ...JSON.parse(row.detail_json), ...detailOverrides, labels: { nodes: labels.map((name) => ({ name })) } });
+      upsertPr(row);
+    };
+    tracked(1, { title: "ready open", head_sha: headSha, ci_status: "SUCCESS" });
+    tracked(2, { title: "stale ready", head_sha: headSha, ci_status: "SUCCESS" });
+    tracked(3, { title: "ordered ready", head_sha: headSha, ci_status: "SUCCESS" }, ["kitchen: oven"]);
+    tracked(4, { title: "merged ready", state: "MERGED", head_sha: headSha }, [], { state: "MERGED" });
+    setReviewHandoff(repo, 1, headSha);
+    setReviewHandoff(repo, 2, staleSha);
+    setReviewHandoff(repo, 3, headSha);
+    setReviewHandoff(repo, 4, headSha);
+    const handler = buildFetchHandler(4820);
+    const keys = [1, 2, 3, 4].map((number) => `${repo}#${number}`).join(",");
+
+    try {
+      const result = await (await handler(new Request(`http://127.0.0.1:4820/api/pr-states?keys=${encodeURIComponent(keys)}`))).json();
+      expect(result).toEqual({
+        states: {
+          [`${repo}#1`]: { title: "ready open", state: "open", kitchen: null, ci: "passing", ready: true },
+          [`${repo}#2`]: { title: "stale ready", state: "open", kitchen: null, ci: "passing" },
+          [`${repo}#3`]: { title: "ordered ready", state: "ordered", kitchen: "In the oven", ci: "passing" },
+          [`${repo}#4`]: { title: "merged ready", state: "merged", kitchen: null, ci: null },
+        },
+      });
+    } finally {
+      db.query("DELETE FROM prs WHERE repo = ?").run(repo);
+      db.query("DELETE FROM pr_review_handoffs WHERE repo = ?").run(repo);
     }
   });
 });

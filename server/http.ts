@@ -1228,6 +1228,8 @@ type PrLinkState = {
   // Cockpit's Kitchen stage title, or "Burnt" when the order needs intervention.
   kitchen: string | null;
   ci: "passing" | "failing" | "running" | null;
+  // Present and true when an agent marked the current head ready for review.
+  ready?: boolean;
 };
 const LINK_CI_STATES: Record<string, PrLinkState["ci"]> = {
   SUCCESS: "passing",
@@ -1244,14 +1246,17 @@ function handlePrStates(url: URL): Response {
   const defaultBranches = new Map<string, string | null>();
   let failedMergeKeys: Set<string> | null = null;
   let mergeApprovals: Set<string> | null = null;
+  let reviewHandoffs: Map<string, { headSha: string; markedAt: string }> | null = null;
   for (const { key, repo, number } of bulkDetailKeys(url)) {
     const tracked = getPr(repo, number);
     if (tracked) {
-      const labels = labelNames(JSON.parse(tracked.detail_json));
+      const detail = JSON.parse(tracked.detail_json);
+      const labels = labelNames(detail);
       if (!defaultBranches.has(repo)) defaultBranches.set(repo, mirrorDefaultBranch(repo));
       const defaultBranch = defaultBranches.get(repo) ?? null;
       failedMergeKeys ??= replicaEnabled() ? replicaFailedMergeKeys() : listFailedMergeKeys();
       mergeApprovals ??= safeMergeApprovalEnabled() ? listSafeMergeApprovalKeys() : new Set<string>();
+      reviewHandoffs ??= listReviewHandoffs();
       const pr = {
         state: tracked.state,
         labels,
@@ -1259,16 +1264,19 @@ function handlePrStates(url: URL): Response {
         baseIsDefaultBranch: defaultBranch === null ? null : tracked.base_ref === defaultBranch,
       };
       const open = tracked.state !== "MERGED" && tracked.state !== "CLOSED";
+      const isOrdered = ordered(labels);
+      const ready = detail.state === "OPEN" && !isOrdered && tracked.head_sha !== "" && reviewHandoffs.get(key)?.headSha === tracked.head_sha;
       states[key] = {
         title: tracked.title,
         state: tracked.state === "MERGED" ? "merged"
           : tracked.state === "CLOSED" ? "closed"
-          : ordered(labels) ? "ordered"
+          : isOrdered ? "ordered"
           : open && mergeApprovals.has(key) ? "approved"
           : tracked.is_draft === 1 ? "draft"
           : "open",
         kitchen: isBurnt(pr) ? "Burnt" : cookingStage(pr)?.title ?? null,
         ci: open ? LINK_CI_STATES[tracked.ci_status] ?? null : null,
+        ...(ready ? { ready: true } : {}),
       };
       continue;
     }
