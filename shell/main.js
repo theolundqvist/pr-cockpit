@@ -14,6 +14,7 @@ const { attachTrackpadNavigation } = require("./trackpadNavigation");
 const { createSelectionCapture, createSelectionOpener } = require("./selectedText");
 const { createPanelOpenEvent } = require("./panelOpenEvent");
 const { recordPerformanceProfile } = require("./profile");
+const { releaseLinkTarget, releaseMenuRows, releaseTrayTitle, releaseTrayTooltip } = require("./releaseTray");
 app.setName("PR Cockpit");
 const desktopPolicy = platformPolicy();
 if (desktopPolicy.desktopName) app.setDesktopName(desktopPolicy.desktopName);
@@ -54,9 +55,12 @@ const initialUrl = cockpitUrlFromArgv(process.argv) || process.env.COCKPIT_URL |
 const serverOrigin = new URL(initialUrl).origin;
 const paletteUrl = `${serverOrigin}/#/palette`;
 const quickGenerateUrl = `${serverOrigin}/#/quick-generate`;
+const releaseStatusUrl = `${serverOrigin}/#/release-status`;
 const DEFAULT_OPEN_APP = desktopPolicy.shortcuts.openApp;
 const DEFAULT_OPEN_PALETTE = desktopPolicy.shortcuts.openPalette;
 const QUICK_GENERATE_SHORTCUT = desktopPolicy.shortcuts.quickGenerate;
+const RELEASE_STATUS_SHORTCUT = desktopPolicy.shortcuts.releaseStatus;
+const RELEASE_STATUS_POLL_MS = 60_000;
 
 const editorPreparations = new Map();
 const editorCheckoutPaths = new Map();
@@ -733,23 +737,32 @@ if (!app.requestSingleInstanceLock()) {
 
     tray = new Tray(path.join(__dirname, "..", "assets", desktopPolicy.trayIcon));
     tray.setToolTip("PR Cockpit");
-    tray.setContextMenu(
-      Menu.buildFromTemplate([
-        {
-          label: desktopPolicy.menu.showLabel,
-          click: showMainWindow,
-        },
-        { type: "separator" },
-        ...(desktopPolicy.menu.canUpdate ? [{ label: desktopPolicy.menu.updateLabel, click: updateAndRestart }] : []),
-        ...(desktopPolicy.menu.canStopServer
-          ? [
-              { label: desktopPolicy.menu.stopServerLabel, click: killServerAndQuit },
-              { type: "separator" },
-            ]
-          : []),
-        { label: "Quit PR Cockpit", click: quitPrCockpit },
-      ]),
-    );
+    const appTrayItems = [
+      {
+        label: desktopPolicy.menu.showLabel,
+        click: showMainWindow,
+      },
+      { type: "separator" },
+      ...(desktopPolicy.menu.canUpdate ? [{ label: desktopPolicy.menu.updateLabel, click: updateAndRestart }] : []),
+      ...(desktopPolicy.menu.canStopServer
+        ? [
+            { label: desktopPolicy.menu.stopServerLabel, click: killServerAndQuit },
+            { type: "separator" },
+          ]
+        : []),
+      { label: "Quit PR Cockpit", click: quitPrCockpit },
+    ];
+    function setTrayMenu(releaseRows) {
+      const releaseItems = releaseRows.map((row) => ({
+        label: row.label,
+        enabled: row.target !== null,
+        click: () => openReleaseLink(row.url),
+      }));
+      tray.setContextMenu(
+        Menu.buildFromTemplate(releaseItems.length ? [...releaseItems, { type: "separator" }, ...appTrayItems] : appTrayItems),
+      );
+    }
+    setTrayMenu([]);
     tray.on("click", showMainWindow);
     shellProcessOwnership?.markTrayReady();
 
@@ -1088,6 +1101,68 @@ if (!app.requestSingleInstanceLock()) {
       void selectionOpener.open();
     }
 
+    // Release status is opt-in: the tray title carries its lights, the tray menu leads with one
+    // line per light, and the shortcut opens a non-activating overlay. Run links go to the browser;
+    // a release PR link opens that PR in Cockpit.
+    let releasePanel = null;
+    let releasePoll = null;
+    function openReleaseLink(url) {
+      const target = releaseLinkTarget(url);
+      if (target === "external") {
+        shell.openExternal(url);
+      } else if (target === "pr") {
+        pendingMainShow = true;
+        openDeepLink(url);
+      }
+    }
+    async function refreshReleaseTray() {
+      let status = null;
+      try {
+        const res = await fetch(`${serverOrigin}/api/release-status`, { signal: AbortSignal.timeout(20_000) });
+        if (res.ok) status = await res.json();
+      } catch {}
+      // The shared formatter is ESM; import() loads it from this CommonJS shell on every Electron.
+      const { releaseRowLabel } = await import("../shared/releaseTime.js");
+      if (!releasePanel || tray.isDestroyed()) return;
+      tray.setTitle(releaseTrayTitle(status));
+      tray.setToolTip(releaseTrayTooltip(status));
+      setTrayMenu(releaseMenuRows(status, releaseRowLabel));
+    }
+    function setReleaseStatusEnabled(enabled) {
+      if (enabled && !releasePanel) {
+        releasePanel = createPanel({
+          name: "release status",
+          url: releaseStatusUrl,
+          width: 520,
+          height: 124,
+          openEvent: "cockpit:open-release-status",
+          closeHash: "#/release-status/close",
+          onNavigate(hash) {
+            const open = hash.match(/^#\/release-status\/open\/(.+)$/);
+            if (!open) return false;
+            openReleaseLink(decodeURIComponent(open[1]));
+            return true;
+          },
+        });
+        void refreshReleaseTray();
+        releasePoll = setInterval(refreshReleaseTray, RELEASE_STATUS_POLL_MS);
+      } else if (!enabled && releasePanel) {
+        clearInterval(releasePoll);
+        releasePoll = null;
+        releasePanel.destroy();
+        releasePanel = null;
+        if (!tray.isDestroyed()) {
+          tray.setTitle("");
+          tray.setToolTip("PR Cockpit");
+          setTrayMenu([]);
+        }
+      }
+    }
+    function showReleaseStatus() {
+      void refreshReleaseTray();
+      releasePanel?.show();
+    }
+
     function flashRenderer(message) {
       if (!win || win.isDestroyed() || !mainReady) {
         pendingFlashMessage = message;
@@ -1125,6 +1200,7 @@ if (!app.requestSingleInstanceLock()) {
     let appliedApp = null;
     let appliedPalette = null;
     let appliedQuickGenerate = false;
+    let appliedReleaseStatus = false;
 
     async function applyShortcuts() {
       const settings = await fetchSettings();
@@ -1132,21 +1208,30 @@ if (!app.requestSingleInstanceLock()) {
       shellThemePreference = normalizeThemePreference(settings?.theme);
       nativeTheme.themeSource = shellThemePreference;
       syncWindowBackground();
+      const releaseStatus = settings ? settings.release_status != null : appliedReleaseStatus;
+      setReleaseStatusEnabled(releaseStatus);
       if (!isManaged) return; // dev instance: don't steal the installed app's global shortcuts
       const shortcuts = configuredShortcuts(process.platform, settings);
       const openApp = shortcuts.openApp;
       const openPalette = shortcuts.openPalette;
       // An unreachable server keeps Quick Generate as it was instead of tearing down its draft.
       const quickGenerate = settings ? settings.quick_generate_enabled === true : appliedQuickGenerate;
-      if (openApp === appliedApp && openPalette === appliedPalette && quickGenerate === appliedQuickGenerate) return;
+      if (
+        openApp === appliedApp &&
+        openPalette === appliedPalette &&
+        quickGenerate === appliedQuickGenerate &&
+        releaseStatus === appliedReleaseStatus
+      ) return;
       appliedApp = openApp;
       appliedPalette = openPalette;
       appliedQuickGenerate = quickGenerate;
+      appliedReleaseStatus = releaseStatus;
       globalShortcut.unregisterAll();
       registerOrDefault(openApp, DEFAULT_OPEN_APP, showMainWindow);
       registerOrDefault(openPalette, DEFAULT_OPEN_PALETTE, showPalette);
       setQuickGenerateEnabled(quickGenerate);
       if (quickGenerate) registerOrDefault(QUICK_GENERATE_SHORTCUT, QUICK_GENERATE_SHORTCUT, showQuickGenerate);
+      if (releaseStatus) registerOrDefault(RELEASE_STATUS_SHORTCUT, RELEASE_STATUS_SHORTCUT, showReleaseStatus);
     }
 
     applyShortcuts();

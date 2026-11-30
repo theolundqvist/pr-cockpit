@@ -620,6 +620,13 @@ export async function fetchRelayCoverage(repos) {
   return res.json();
 }
 
+export async function fetchReleaseStatus() {
+  const res = await fetch("/api/release-status");
+  const body = await res.json().catch(() => null);
+  if (!res.ok) throw new Error(body?.error || `release status ${res.status}`);
+  return body;
+}
+
 export async function fetchSystemIssues() {
   const res = await fetch("/api/system-issues");
   if (!res.ok) throw new Error(`system issues ${res.status}`);

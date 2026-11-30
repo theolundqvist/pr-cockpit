@@ -58,6 +58,9 @@
   let queueTimeControlsEnabled = $state(false);
   let reviewFileMenuEnabled = $state(false);
   let fileFinderEnabled = $state(false);
+  const RELEASE_STATUS_DEFAULTS = { repo: "", staging_branch: "staging", staging_status_context: "", production_branch: "production", deploy_workflow: "", release_branch: "", release_review_check: "", staging_receipt_workflow: "", staging_receipt_sender: "", production_backend_status: "" };
+  let releaseStatusEnabled = $state(false);
+  let releaseStatus = $state({ ...RELEASE_STATUS_DEFAULTS });
   let conflictEditorEnabled = $state(false);
   let hiddenReviewPaths = $state({});
   let savedHiddenReviewPaths = "{}";
@@ -280,6 +283,8 @@
     queueTimeControlsEnabled = s.queue_time_controls_enabled === true;
     reviewFileMenuEnabled = s.review_file_menu_enabled === true;
     fileFinderEnabled = s.file_finder_enabled === true;
+    releaseStatusEnabled = s.release_status != null;
+    releaseStatus = s.release_status ? { ...RELEASE_STATUS_DEFAULTS, ...s.release_status } : { ...RELEASE_STATUS_DEFAULTS, repo: s.repos.split(",")[0]?.trim() ?? "" };
     conflictEditorEnabled = s.conflict_editor_enabled === true;
     hiddenReviewPaths = s.hidden_review_paths ?? {};
     savedHiddenReviewPaths = JSON.stringify(hiddenReviewPaths);
@@ -492,6 +497,7 @@
         queue_time_controls_enabled: queueTimeControlsEnabled,
         review_file_menu_enabled: reviewFileMenuEnabled,
         file_finder_enabled: fileFinderEnabled,
+        release_status: releaseStatusEnabled ? releaseStatus : null,
         conflict_editor_enabled: conflictEditorEnabled,
         // Sent only when edited here, so saving other settings never undoes a file hidden from a PR meanwhile.
         ...(JSON.stringify(hiddenReviewPaths) !== savedHiddenReviewPaths ? { hidden_review_paths: hiddenReviewPaths } : {}),
@@ -1238,6 +1244,66 @@
             <span class="hint">Cmd+P and Cmd+Shift+F highlight matches and open the whole file, with Cmd+F to find in it. From the PR list they first ask for a repository and branch.</span>
           </span>
         </label>
+        <label class="check-field settings-option">
+          <input class="check" type="checkbox" bind:checked={releaseStatusEnabled} />
+          <span class="check-text">
+            <span class="check-label">Release status</span>
+            <span class="hint">Staging and production dots in the menu bar; Control+Option+Command+R shows why one is red over any app. Read-only.</span>
+          </span>
+        </label>
+        {#if releaseStatusEnabled}
+          <div class="disclosure-body">
+            <label class="field">
+              <span class="label">Repository</span>
+              <select class="input" bind:value={releaseStatus.repo}>
+                {#each configuredRepos as repo}<option value={repo}>{repo}</option>{/each}
+              </select>
+            </label>
+            <label class="field">
+              <span class="label">Staging branch</span>
+              <input class="input mono" bind:value={releaseStatus.staging_branch} spellcheck="false" autocomplete="off" />
+            </label>
+            <label class="field">
+              <span class="label">Staging verdict status</span>
+              <input class="input mono" bind:value={releaseStatus.staging_status_context} placeholder="commit status context" spellcheck="false" autocomplete="off" />
+              <span class="hint">The commit status on the staging head that says whether it is releasable.</span>
+            </label>
+            <label class="field">
+              <span class="label">Staging receipt workflow</span>
+              <input class="input mono" bind:value={releaseStatus.staging_receipt_workflow} placeholder=".github/workflows/staging-release-receipt.yml" spellcheck="false" autocomplete="off" />
+              <span class="hint">Optional. Its latest successful run named "staging-release/backend/…/success/…" is the last staging backend release.</span>
+            </label>
+            <label class="field">
+              <span class="label">Staging receipt sender</span>
+              <input class="input mono" bind:value={releaseStatus.staging_receipt_sender} placeholder="deploy-bot[bot]" spellcheck="false" autocomplete="off" />
+              <span class="hint">Only receipts dispatched by this GitHub App count.</span>
+            </label>
+            <label class="field">
+              <span class="label">Production branch</span>
+              <input class="input mono" bind:value={releaseStatus.production_branch} spellcheck="false" autocomplete="off" />
+            </label>
+            <label class="field">
+              <span class="label">Deploy workflow</span>
+              <input class="input mono" bind:value={releaseStatus.deploy_workflow} placeholder=".github/workflows/deploy.yml" spellcheck="false" autocomplete="off" />
+              <span class="hint">Its latest successful run on the production branch is what is deployed; other pushes are not deploys.</span>
+            </label>
+            <label class="field">
+              <span class="label">Backend delivered status</span>
+              <input class="input mono" bind:value={releaseStatus.production_backend_status} placeholder="commit status context" spellcheck="false" autocomplete="off" />
+              <span class="hint">Optional. The commit status a deploy workflow run sets once production serves its backend; its time is the last production backend release.</span>
+            </label>
+            <label class="field">
+              <span class="label">Release PR branch</span>
+              <input class="input mono" bind:value={releaseStatus.release_branch} spellcheck="false" autocomplete="off" />
+              <span class="hint">Your unticked High and Medium risk items on its open PR into production, once the PR names its current head as "release head [`sha`]".</span>
+            </label>
+            <label class="field">
+              <span class="label">Risk review check</span>
+              <input class="input mono" bind:value={releaseStatus.release_review_check} placeholder="check run name" spellcheck="false" autocomplete="off" />
+              <span class="hint">Must have succeeded on the release PR's current head before anything asks for your sign-off.</span>
+            </label>
+          </div>
+        {/if}
         <details class="disclosure">
           <summary>Test file detection</summary>
           <div class="disclosure-body">

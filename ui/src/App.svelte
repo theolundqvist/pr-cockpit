@@ -19,6 +19,7 @@
   import QuotaBanner from "./lib/QuotaBanner.svelte";
   import Kbd from "./lib/Kbd.svelte";
   import SystemIssueModal from "./lib/SystemIssueModal.svelte";
+  import ReleaseStatus from "./lib/ReleaseStatus.svelte";
   import { fetchSettings, fetchSystemIssues, retrySystemIssue, sendUsage } from "./lib/api.js";
   import { showFlash } from "./lib/flash.svelte.js";
   import { burstGate } from "./lib/burstGate.js";
@@ -99,6 +100,7 @@
     }
     if (hash.startsWith("#/palette")) return { name: "palette" };
     if (hash.startsWith("#/quick-generate")) return { name: "quickGenerate" };
+    if (hash.startsWith("#/release-status")) return { name: "releaseStatus" };
     return { name: "inbox" };
   }
 
@@ -301,6 +303,8 @@
   <Palette standalone />
 {:else if route.name === "quickGenerate"}
   <QuickGenerate standalone />
+{:else if route.name === "releaseStatus"}
+  <ReleaseStatus />
 {:else}
   <div
     class="app-shell"

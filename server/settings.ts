@@ -8,6 +8,7 @@ import desktopShortcuts from "../shared/desktopShortcuts.json";
 import { invalidateInbox, invalidatePr, invalidateSettings } from "./rendererInvalidation.ts";
 import { isReviewPathPattern } from "../shared/reviewFiles.js";
 import { ERROR_REPORTS_SETTING } from "../shared/sentry.ts";
+import { normalizeReleaseStatusConfig, parseStoredReleaseStatusConfig, type ReleaseStatusConfig } from "../shared/releaseStatusConfig.ts";
 
 const POLL_INTERVAL_FLOOR_S = 60;
 const DEFAULT_POLL_INTERVAL_S = 180;
@@ -430,6 +431,7 @@ export interface Settings {
   quick_generate_env_file: string;
   ask_view_enabled: boolean;
   personal_quick_actions: string;
+  release_status: ReleaseStatusConfig | null;
   pr_grouping: PrGrouping;
   agent_harness: Harness;
   relay_url: string;
@@ -492,6 +494,7 @@ export function readSettings(): Settings {
     quick_generate_env_file: getSetting("quick_generate_env_file") ?? "",
     ask_view_enabled: askViewEnabled(),
     personal_quick_actions: getSetting("personal_quick_actions") ?? "",
+    release_status: parseStoredReleaseStatusConfig(getSetting("release_status")),
     pr_grouping: readPrGrouping(),
     agent_harness: normalizeHarness(getSetting("agent_harness")),
     relay_url: relayConfig().url,
@@ -555,6 +558,7 @@ export function writeSettings(
     quick_generate_env_file: string;
     ask_view_enabled: boolean;
     personal_quick_actions: string;
+    release_status: unknown;
     pr_grouping: PrGrouping;
     agent_harness: string;
     relay_url: string;
@@ -582,7 +586,15 @@ export function writeSettings(
   const personalQuickActions = patch.personal_quick_actions === undefined
     ? undefined
     : normalizePersonalQuickActions(patch.personal_quick_actions);
+  const releaseStatus = patch.release_status === undefined ? undefined : normalizeReleaseStatusConfig(patch.release_status);
   if (personalQuickActions !== undefined) setSetting("personal_quick_actions", personalQuickActions);
+  if (releaseStatus !== undefined) {
+    const value = releaseStatus ? JSON.stringify(releaseStatus) : "";
+    if ((getSetting("release_status") ?? "") !== value) {
+      setSetting("release_status", value);
+      invalidateSettings();
+    }
+  }
   if (patch.pr_grouping !== undefined) setSetting("pr_grouping", JSON.stringify(normalizePrGrouping(patch.pr_grouping)));
   if (patch.repos !== undefined) setSetting("repos", patch.repos);
   if (patch.default_repo !== undefined) setSetting("default_repo", patch.default_repo);

@@ -4025,6 +4025,11 @@ export async function fetchWorkflowRun(repo: string, runId: number): Promise<Wor
   return githubRestJson<WorkflowRun>("GET", `/repos/${repo}/actions/runs/${runId}`, undefined, repo);
 }
 
+export async function readRepositoryJson<T>(repo: string, path: string): Promise<T> {
+  if (mockGithub) throw new Error("live GitHub reads are off in mock mode");
+  return githubRestJson<T>("GET", path, undefined, repo);
+}
+
 export interface CheckRunAnnotation {
   path: string;
   start_line: number;

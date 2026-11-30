@@ -142,6 +142,7 @@ import { relayStatus, webhookCoveredSince } from "./relayClient.ts";
 import { relayCoverage } from "./relayCoverage.ts";
 import { refreshCachedPrDetail } from "./cachedPrDetail.ts";
 import { notePrViewed } from "./recentPrViews.ts";
+import { readReleaseStatus } from "./releaseStatus.ts";
 import { applyUsageStatsSetting, trackCliRequest, trackGithubAuth, trackReposConfigured, trackStep, trackUiBatch, usageStatsEnabled } from "./usageStats.ts";
 import { applyErrorReportsSetting } from "./sentry.ts";
 import {
@@ -2491,6 +2492,13 @@ function latestActionRunAttempts(runs: WorkflowRunRow[]): WorkflowRunRow[] {
   return [...latest.values()].sort((left, right) => Date.parse(right.event_at) - Date.parse(left.event_at));
 }
 
+async function handleReleaseStatus(): Promise<Response> {
+  const config = readSettings().release_status;
+  if (!config) return json({ configured: false });
+  if (!(await trackedRepos()).includes(config.repo)) return json({ error: `${config.repo} is not a tracked repository` }, 404);
+  return json(await readReleaseStatus(config));
+}
+
 async function handleRepoActions(url: URL): Promise<Response> {
   const tracked = await trackedRepos();
   // Repeated repo/workflow params are ANDed by dimension and ORed within each dimension.
@@ -3676,6 +3684,7 @@ async function handlePutSettings(req: Request, runtime: HttpRuntime): Promise<Re
     quick_generate_env_file: string;
     ask_view_enabled: boolean;
     personal_quick_actions: string;
+    release_status: unknown;
     pr_grouping: Settings["pr_grouping"];
   }>;
   try {
@@ -4277,6 +4286,9 @@ export function buildFetchHandler(port: number, dependencyOverrides: Partial<Htt
     }
     if (req.method === "GET" && url.pathname === "/api/actions/runs") {
       return handleRepoActions(url);
+    }
+    if (req.method === "GET" && url.pathname === "/api/release-status") {
+      return handleReleaseStatus();
     }
     if (req.method === "GET" && url.pathname === "/api/actions/graph") {
       return handleRepoActionGraph(url);
