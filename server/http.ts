@@ -143,6 +143,7 @@ import { relayCoverage } from "./relayCoverage.ts";
 import { refreshCachedPrDetail } from "./cachedPrDetail.ts";
 import { notePrViewed } from "./recentPrViews.ts";
 import { readReleaseStatus } from "./releaseStatus.ts";
+import { parseStoredReleaseStatusConfig } from "../shared/releaseStatusConfig.ts";
 import { applyUsageStatsSetting, trackCliRequest, trackGithubAuth, trackReposConfigured, trackStep, trackUiBatch, usageStatsEnabled } from "./usageStats.ts";
 import { applyErrorReportsSetting } from "./sentry.ts";
 import {
@@ -2492,8 +2493,9 @@ function latestActionRunAttempts(runs: WorkflowRunRow[]): WorkflowRunRow[] {
   return [...latest.values()].sort((left, right) => Date.parse(right.event_at) - Date.parse(left.event_at));
 }
 
-async function handleReleaseStatus(): Promise<Response> {
-  const config = readSettings().release_status;
+async function handleReleaseStatus(req: Request): Promise<Response> {
+  const forwarded = req.headers.get("x-pr-cockpit-replica-release-status");
+  const config = forwarded === null ? readSettings().release_status : parseStoredReleaseStatusConfig(forwarded);
   if (!config) return json({ configured: false });
   if (!(await trackedRepos()).includes(config.repo)) return json({ error: `${config.repo} is not a tracked repository` }, 404);
   return json(await readReleaseStatus(config));
@@ -4288,7 +4290,7 @@ export function buildFetchHandler(port: number, dependencyOverrides: Partial<Htt
       return handleRepoActions(url);
     }
     if (req.method === "GET" && url.pathname === "/api/release-status") {
-      return handleReleaseStatus();
+      return handleReleaseStatus(req);
     }
     if (req.method === "GET" && url.pathname === "/api/actions/graph") {
       return handleRepoActionGraph(url);

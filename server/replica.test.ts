@@ -214,6 +214,18 @@ test("a local server imports inbox state and proxies GitHub-backed APIs through 
     const sourceHistory = await fetch(`http://127.0.0.1:${sourcePort}/api/kitchen-history`).then((r) => r.json());
     const replicaHistory = await fetch(`http://127.0.0.1:${replicaPort}/api/kitchen-history`).then((r) => r.json());
     expect(replicaHistory).toEqual(sourceHistory);
+    const releaseStatus = {
+      repo: "fixture/cockpit", staging_branch: "staging", staging_status_context: "release-candidate",
+      production_branch: "production", deploy_workflow: ".github/workflows/deploy.yml",
+      release_branch: "release/production", release_review_check: "Assess risk",
+    };
+    const saved = await fetch(`http://127.0.0.1:${replicaPort}/api/settings`, {
+      method: "PUT", headers: { "content-type": "application/json" }, body: JSON.stringify({ release_status: releaseStatus }),
+    });
+    expect(saved.status).toBe(200);
+    expect(await fetch(`http://127.0.0.1:${sourcePort}/api/release-status`).then((r) => r.json())).toEqual({ configured: false });
+    expect(await fetch(`http://127.0.0.1:${replicaPort}/api/release-status`).then((r) => r.json()))
+      .toMatchObject({ configured: true, repo: "fixture/cockpit" });
     source.kill();
     await source.exited;
     expect((await fetch(`http://127.0.0.1:${replicaPort}/api/kitchen-history`)).status).toBe(503);

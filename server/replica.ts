@@ -412,6 +412,8 @@ export async function proxyReplicaRequest(request: Request, url: URL): Promise<R
     const headers = new Headers(request.headers);
     headers.delete("host");
     if (pendingEnabled) headers.set("x-pr-cockpit-replica-pending-reviews", "1");
+    // Release status settings belong to the replica; its source reads GitHub with them.
+    if (url.pathname === "/api/release-status") headers.set("x-pr-cockpit-replica-release-status", JSON.stringify(readSettings().release_status));
     const upstream = await fetch(sourceUrl(`${url.pathname}${url.search}`), {
       method: request.method,
       headers,
