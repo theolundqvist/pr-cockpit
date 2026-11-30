@@ -74,3 +74,26 @@ export function commentTargetSelector(target) {
   const attribute = { "review-comment": "data-comment-id", "issue-comment": "data-issue-comment-id", review: "data-review-id" }[target.kind];
   return `[${attribute}="${target.id}"]`;
 }
+
+// Mark GitHub pull request URLs intentionally opened on GitHub from Cockpit so the browser
+// extension lets them stay on GitHub instead of redirecting back into the app.
+export function externalGithubPrUrl(rawUrl) {
+  if (typeof rawUrl !== "string") return rawUrl;
+  let parsed;
+  try {
+    parsed = new URL(rawUrl);
+  } catch {
+    return rawUrl;
+  }
+  const host = parsed.hostname.toLowerCase();
+  if ((parsed.protocol !== "https:" && parsed.protocol !== "http:") || (host !== "github.com" && host !== "www.github.com")) {
+    return rawUrl;
+  }
+  if (!/^\/[A-Za-z0-9_.-]+\/[A-Za-z0-9_.-]+\/pull\/[1-9][0-9]*(?:\/|$)/.test(parsed.pathname)) {
+    return rawUrl;
+  }
+  if (!parsed.searchParams.has("prcockpit")) {
+    parsed.searchParams.set("prcockpit", "web");
+  }
+  return parsed.toString();
+}

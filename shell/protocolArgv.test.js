@@ -1,5 +1,5 @@
 const { describe, expect, test } = require("bun:test");
-const { deepLinkHash, protocolAction, protocolArgFromArgv } = require("./protocolArgv");
+const { deepLinkHash, externalGithubUrl, protocolAction, protocolArgFromArgv } = require("./protocolArgv");
 
 describe("prcockpit protocol argv", () => {
   test("keeps the raw desktop-entry URL and routes it through the canonical parser", () => {
@@ -100,5 +100,13 @@ describe("prcockpit protocol argv", () => {
     expect(protocolArgFromArgv(["--cockpit-url=http://127.0.0.1:4820", "prcockpit://settings/owner/repo/42"])).toBe("prcockpit://settings/owner/repo/42");
     expect(protocolAction("prcockpit://settings/owner/repo/42")).toBeNull();
     expect(protocolArgFromArgv(["--cockpit-url=http://127.0.0.1:4820"])).toBeNull();
+  });
+
+  test("marks external GitHub PR URLs with prcockpit=web while leaving other URLs untouched", () => {
+    expect(externalGithubUrl("https://github.com/acme/widgets/pull/12")).toBe("https://github.com/acme/widgets/pull/12?prcockpit=web");
+    expect(externalGithubUrl("https://github.com/acme/widgets/pull/12/files?w=1#r55")).toBe("https://github.com/acme/widgets/pull/12/files?w=1&prcockpit=web#r55");
+    expect(externalGithubUrl("https://github.com/acme/widgets/pull/12?prcockpit=web")).toBe("https://github.com/acme/widgets/pull/12?prcockpit=web");
+    expect(externalGithubUrl("https://github.com/acme/widgets/issues/12")).toBe("https://github.com/acme/widgets/issues/12");
+    expect(externalGithubUrl("https://example.com/acme/widgets/pull/12")).toBe("https://example.com/acme/widgets/pull/12");
   });
 });

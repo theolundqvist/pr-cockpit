@@ -58,4 +58,27 @@ function protocolArgFromArgv(argv) {
   return argv.find((arg) => typeof arg === "string" && arg.toLowerCase().startsWith("prcockpit:")) || null;
 }
 
-module.exports = { deepLinkHash, protocolAction, protocolArgFromArgv };
+// Mark GitHub pull request URLs opened externally from Cockpit so the browser extension lets
+// them stay on GitHub instead of redirecting back into the app.
+function externalGithubUrl(rawUrl) {
+  if (typeof rawUrl !== "string") return rawUrl;
+  let parsed;
+  try {
+    parsed = new URL(rawUrl);
+  } catch {
+    return rawUrl;
+  }
+  const host = parsed.hostname.toLowerCase();
+  if ((parsed.protocol !== "https:" && parsed.protocol !== "http:") || (host !== "github.com" && host !== "www.github.com")) {
+    return rawUrl;
+  }
+  if (!/^\/[A-Za-z0-9_.-]+\/[A-Za-z0-9_.-]+\/pull\/[1-9][0-9]*(?:\/|$)/.test(parsed.pathname)) {
+    return rawUrl;
+  }
+  if (!parsed.searchParams.has("prcockpit")) {
+    parsed.searchParams.set("prcockpit", "web");
+  }
+  return parsed.toString();
+}
+
+module.exports = { deepLinkHash, externalGithubUrl, protocolAction, protocolArgFromArgv };

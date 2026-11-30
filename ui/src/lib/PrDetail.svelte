@@ -40,7 +40,7 @@
   import { loadDiffDocument } from "./diffDocument.js";
   import { imageFallback, renderMarkdown } from "./markdown.js";
   import { botCommentLinks, previewCommentLinks } from "./commentLinks.js";
-  import { commentTargetSelector, locateCommentTarget, threadOpensInFiles } from "./commentTarget.js";
+  import { commentTargetSelector, externalGithubPrUrl, locateCommentTarget, threadOpensInFiles } from "./commentTarget.js";
   import { setTasksByKey, taskMarkers } from "../../../shared/taskList.js";
   import { rememberScroll, rememberedScroll } from "./history.svelte.js";
   import { presentMutationError } from "./mutationError.js";
@@ -2934,7 +2934,7 @@
         openLabelPicker();
       } else if (e.key === "o") {
         const url = tab === "actions" ? actionsRunUrl : pr?.url;
-        if (url) window.open(url, "_blank", "noopener");
+        if (url) window.open(externalGithubPrUrl(url), "_blank", "noopener");
       } else if (e.key === "t" && pr?.localCheckoutPath && !onLocalBranch) {
         if (!localBranchBusy) switchToLocalBranch();
       } else if (e.key === "p") {

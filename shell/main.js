@@ -8,7 +8,7 @@ const { finishEditorSession, runEditorSession } = require("./editorLaunch");
 const { launchSetupTerminal } = require("./setupLaunch");
 const { getNativePalette } = require("./nativePalette");
 const { configuredShortcuts, platformPolicy } = require("./platformPolicy");
-const { deepLinkHash, protocolAction, protocolArgFromArgv } = require("./protocolArgv");
+const { deepLinkHash, externalGithubUrl, protocolAction, protocolArgFromArgv } = require("./protocolArgv");
 const { createShellProcessOwnership } = require("./shellProcessOwnership");
 const { attachTrackpadNavigation } = require("./trackpadNavigation");
 const { createSelectionCapture, createSelectionOpener } = require("./selectedText");
@@ -326,7 +326,7 @@ if (!app.requestSingleInstanceLock()) {
       extra.webContents.zoomLevel = zoomLevel;
     });
     extra.webContents.setWindowOpenHandler(({ url }) => {
-      shell.openExternal(url);
+      shell.openExternal(externalGithubUrl(url));
       return { action: "deny" };
     });
     extra.on("swipe", (event, direction) => {
@@ -790,7 +790,7 @@ if (!app.requestSingleInstanceLock()) {
     win.webContents.on("render-process-gone", reloadMain);
 
     win.webContents.setWindowOpenHandler(({ url }) => {
-      shell.openExternal(url);
+      shell.openExternal(externalGithubUrl(url));
       return { action: "deny" };
     });
 
@@ -1026,7 +1026,7 @@ if (!app.requestSingleInstanceLock()) {
         }
         if (!go) return false;
         const [, verb, repo, number] = go;
-        if (verb === "github") shell.openExternal(`https://github.com/${repo}/pull/${number}`);
+        if (verb === "github") shell.openExternal(externalGithubUrl(`https://github.com/${repo}/pull/${number}`));
         else if (verb === "window") openExtraWindow(`#/pr/${repo}/${number}`);
         else {
           win.webContents.executeJavaScript(`location.hash = ${JSON.stringify(`#/pr/${repo}/${number}`)}`);

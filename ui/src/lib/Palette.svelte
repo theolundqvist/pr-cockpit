@@ -6,7 +6,7 @@
   import { prKey } from "./prKey.js";
   import { pageNavigationResults } from "./navigationShortcuts.js";
   import { isOpenState, paletteTokens, rankByNumber } from "./paletteRank.js";
-  import { parsePrLink, prLinkRoute } from "./commentTarget.js";
+  import { externalGithubPrUrl, parsePrLink, prLinkRoute } from "./commentTarget.js";
   import Kbd from "./Kbd.svelte";
 
   let { standalone = false } = $props();
@@ -222,7 +222,7 @@
       location.hash = `#/palette/github/${result.repo}/${result.number}`;
       return;
     }
-    window.open(`https://github.com/${result.repo}/pull/${result.number}`, "_blank", "noopener");
+    window.open(externalGithubPrUrl(`https://github.com/${result.repo}/pull/${result.number}`), "_blank", "noopener");
     close();
   }
 

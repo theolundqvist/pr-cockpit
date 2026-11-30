@@ -1,5 +1,6 @@
 <script>
   import Kbd from "./Kbd.svelte";
+  import { externalGithubPrUrl } from "./commentTarget.js";
 
   let { url, impact, onClose } = $props();
 
@@ -8,7 +9,7 @@
   }
 
   function openGithub() {
-    window.open(url, "_blank", "noopener");
+    window.open(externalGithubPrUrl(url), "_blank", "noopener");
     onClose();
   }
 </script>

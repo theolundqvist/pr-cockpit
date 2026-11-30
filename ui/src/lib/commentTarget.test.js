@@ -1,5 +1,5 @@
 import { describe, expect, test } from "bun:test";
-import { locateCommentTarget, parseCommentTarget, parsePrLink, prLinkHash, prLinkRoute, threadOpensInFiles } from "./commentTarget.js";
+import { externalGithubPrUrl, locateCommentTarget, parseCommentTarget, parsePrLink, prLinkHash, prLinkRoute, threadOpensInFiles } from "./commentTarget.js";
 
 describe("GitHub pull request links", () => {
   test("keep a comment permalink as the route's target", () => {
@@ -47,6 +47,13 @@ describe("GitHub pull request links", () => {
     expect(parseCommentTarget("discussion_r12;x")).toBeNull();
     expect(parseCommentTarget(null)).toBeNull();
     expect(parseCommentTarget("pullrequestreview-31")).toEqual({ kind: "review", id: 31, token: "pullrequestreview-31" });
+  });
+
+  test("marks external GitHub PR URLs with prcockpit=web without altering other URLs", () => {
+    expect(externalGithubPrUrl("https://github.com/acme/widgets/pull/12")).toBe("https://github.com/acme/widgets/pull/12?prcockpit=web");
+    expect(externalGithubPrUrl("https://github.com/acme/widgets/pull/12/files?w=1#r55")).toBe("https://github.com/acme/widgets/pull/12/files?w=1&prcockpit=web#r55");
+    expect(externalGithubPrUrl("https://github.com/acme/widgets/pull/12?prcockpit=web")).toBe("https://github.com/acme/widgets/pull/12?prcockpit=web");
+    expect(externalGithubPrUrl("https://github.com/acme/widgets/actions/runs/99")).toBe("https://github.com/acme/widgets/actions/runs/99");
   });
 });
 

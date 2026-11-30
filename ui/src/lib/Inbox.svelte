@@ -27,6 +27,7 @@
   import { mergeGate } from "./mergeGate.js";
   import { prefs } from "./prefs.svelte.js";
   import { isTypingTarget, shouldCopyPrUrl } from "./dom.js";
+  import { externalGithubPrUrl } from "./commentTarget.js";
   import { scrollEdge } from "./scroll.js";
   import KeyBar from "./KeyBar.svelte";
   import PrRow from "./PrRow.svelte";
@@ -1255,7 +1256,7 @@
   }
 
   function openGithub(pr) {
-    window.open(`https://github.com/${pr.repo}/pull/${pr.number}`, "_blank", "noopener");
+    window.open(externalGithubPrUrl(`https://github.com/${pr.repo}/pull/${pr.number}`), "_blank", "noopener");
   }
 
   let multiRange = $derived(multiAnchor === null ? null : { lo: Math.min(multiAnchor, selected), hi: Math.max(multiAnchor, selected) });

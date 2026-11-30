@@ -1,0 +1,53 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <title>PR Cockpit</title>
+    <link rel="stylesheet" href="popup.css" />
+  </head>
+  <body>
+    <header class="header">
+      <img src="icons/icon-48.png" alt="" />
+      <h1>PR Cockpit</h1>
+    </header>
+
+    <section class="section">
+      <label class="toggle-row">
+        <span>Open GitHub PR links in PR Cockpit</span>
+        <input type="checkbox" id="enabled" />
+      </label>
+    </section>
+
+    <section class="section">
+      <div class="label">Repositories</div>
+      <label class="radio-row">
+        <input type="radio" name="scope" value="all" />
+        <span>All GitHub PRs</span>
+      </label>
+      <label class="radio-row">
+        <input type="radio" name="scope" value="tracked" />
+        <span>Tracked repositories only</span>
+      </label>
+    </section>
+
+    <section class="section" id="server-section" hidden>
+      <label class="label" for="cockpit-url">Cockpit URL</label>
+      <input type="url" id="cockpit-url" placeholder="http://127.0.0.1:4820" spellcheck="false" />
+      <div class="status" id="server-status"></div>
+    </section>
+
+    <section class="section">
+      <label class="toggle-row">
+        <span>Auto-close new tabs after opening</span>
+        <input type="checkbox" id="auto-close" />
+      </label>
+    </section>
+
+    <section class="section" id="current-pr-section" hidden>
+      <button type="button" class="primary-btn" id="open-current-pr"></button>
+    </section>
+
+    <script type="module" src="popup.js"></script>
+  </body>
+</html>
