@@ -109,8 +109,6 @@ Use --body-file for an optional dismissal comment (maximum 280 characters).
 
 Default read output is Markdown. Successful mutations print one JSON result. Pins update
 Cockpit immediately; GitHub mutations wait for acceptance and Cockpit's cache refresh.
-An executable ~/.config/pr-cockpit/mutation-hook (or $COCKPIT_MUTATION_HOOK) runs before each
-mutation as HOOK COMMAND OWNER/REPO NUMBER BODY_FILE; a non-zero exit refuses the mutation.
 EOF
   exit "$status"
 }
@@ -901,16 +899,6 @@ fi
 if [[ "$command" = "cache-run" ]]; then
   curl --noproxy '*' -sS --fail-with-body -X POST -H "X-PR-Cockpit-CLI: 1" "$base_url/runs/${positionals[0]}/cache"
   exit 0
-fi
-
-mutation_hook="${COCKPIT_MUTATION_HOOK:-${XDG_CONFIG_HOME:-$HOME/.config}/pr-cockpit/mutation-hook}"
-if [[ "$mutation_command" = "1" && -x "$mutation_hook" ]]; then
-  if [[ "$body_file" = "-" ]]; then
-    body_file=$(mktemp)
-    trap 'rm -f "$body_file"' EXIT
-    cat >"$body_file"
-  fi
-  "$mutation_hook" "$command" "$repo" "$number" "$body_file" || exit $?
 fi
 
 if [[ "$mutation_command" = "1" ]]; then
