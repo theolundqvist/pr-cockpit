@@ -71,6 +71,7 @@ import { localCheckoutBranchFor, localCheckoutPathFor, setLocalCheckoutBranch, w
 import { prKey } from "./prKey.ts";
 import { mergeabilityPending, type MergeabilityFields } from "./mergeabilityRetry.ts";
 import { isTransportFailure, lastPollAt, pollOnce, prRowFromDetail, refreshPr, trackedRepos } from "./poller.ts";
+import { greptileRefusal, greptileUsage } from "./greptileBudget.ts";
 import { createConcurrencyLimit, forEachWithConcurrency } from "./concurrency.ts";
 import {
   commitPrFileEdit,
@@ -867,6 +868,7 @@ async function handleGithubUsage(runtime: HttpRuntime): Promise<Response> {
       usage: githubGraphqlUsage(resources.graphql.used, resources.graphql.limit, resources.graphql.resetAt, Date.now(), credential),
       // null while REST usage recording is off for this installation.
       restUsage: recording ? githubRestUsage(resources.rest.used, resources.rest.resetAt, credential) : null,
+      greptile: greptileUsage(),
       ...(resources.identities ? {
         restRecordingEnabled: recording,
         identities: resources.identities.map((identity) => ({
@@ -901,6 +903,17 @@ async function handleRestRecording(req: Request): Promise<Response> {
   }
   writeSettings({ rest_usage_enabled: body.enabled });
   return json({ enabled: restUsageEnabled() });
+}
+
+async function handleGreptileBudget(req: Request): Promise<Response> {
+  const body: unknown = await req.json().catch(() => null);
+  if (!body || typeof body !== "object" || !("budget" in body)) return json({ error: "budget must be a whole number or null" }, 400);
+  try {
+    writeSettings({ greptile_budget: body.budget });
+  } catch (err) {
+    return json({ error: err instanceof Error ? err.message : String(err) }, 400);
+  }
+  return json(greptileUsage());
 }
 
 
@@ -1962,6 +1975,8 @@ async function handleAgentMutation(owner: string, repo: string, number: string, 
       throw new Error("mutation payload required");
     }
     const payload = normalizeAgentMutation(repoName, num, detail, requestBody.payload);
+    const refusal = greptileRefusal(repoName, num, detail, payload);
+    if (refusal) return json({ error: refusal }, 403);
     return json({ id: enqueueMutation({ repo: repoName, number: num, payload, cli: true }) }, 201);
   } catch (err) {
     return json({ error: err instanceof Error ? err.message : String(err) }, 400);
@@ -4285,6 +4300,9 @@ export function buildFetchHandler(port: number, dependencyOverrides: Partial<Htt
     }
     if (req.method === "PUT" && url.pathname === "/api/github-usage/recording") {
       return handleRestRecording(req);
+    }
+    if (req.method === "PUT" && url.pathname === "/api/github-usage/greptile") {
+      return handleGreptileBudget(req);
     }
     if (req.method === "GET" && url.pathname === "/api/actions/runs") {
       return handleRepoActions(url);

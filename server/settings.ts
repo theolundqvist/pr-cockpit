@@ -314,6 +314,17 @@ export function restUsageEnabled(): boolean {
   return getSetting("rest_usage_enabled") === "true";
 }
 
+export function greptileBudget(): number | null {
+  const stored = getSetting("greptile_budget");
+  return stored ? Number(stored) : null;
+}
+
+function normalizeGreptileBudget(value: unknown): string {
+  if (value === null || value === "") return "";
+  if (typeof value !== "number" || !Number.isSafeInteger(value) || value < 0) throw new Error("Greptile cap must be a whole number of reviews");
+  return String(value);
+}
+
 export function safeMergeApprovalEnabled(): boolean {
   return getSetting("safe_merge_approval_enabled") === "true";
 }
@@ -552,6 +563,7 @@ export function writeSettings(
     agent_conversations_enabled: boolean;
     rest_fallback_enabled: boolean;
     rest_usage_enabled: boolean;
+    greptile_budget: unknown;
     quick_generate_enabled: boolean;
     quick_generate_key: string;
     quick_generate_model: string;
@@ -587,6 +599,7 @@ export function writeSettings(
     ? undefined
     : normalizePersonalQuickActions(patch.personal_quick_actions);
   const releaseStatus = patch.release_status === undefined ? undefined : normalizeReleaseStatusConfig(patch.release_status);
+  const greptileBudgetValue = patch.greptile_budget === undefined ? undefined : normalizeGreptileBudget(patch.greptile_budget);
   if (personalQuickActions !== undefined) setSetting("personal_quick_actions", personalQuickActions);
   if (releaseStatus !== undefined) {
     const value = releaseStatus ? JSON.stringify(releaseStatus) : "";
@@ -732,6 +745,7 @@ export function writeSettings(
       invalidateSettings();
     }
   }
+  if (greptileBudgetValue !== undefined) setSetting("greptile_budget", greptileBudgetValue);
   if (patch.quick_generate_enabled !== undefined) {
     const enabled = patch.quick_generate_enabled === true;
     if (quickGenerateEnabled() !== enabled) {

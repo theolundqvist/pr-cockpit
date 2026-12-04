@@ -95,6 +95,17 @@ CREATE TABLE IF NOT EXISTS mutations (
 
 CREATE INDEX IF NOT EXISTS mutations_pr_idx ON mutations (repo, number, id);
 
+-- Completed mutations are deleted, so Greptile mentions keep their own record for the 30-day cap.
+CREATE TABLE IF NOT EXISTS greptile_requests (
+  mutation_id INTEGER PRIMARY KEY,
+  repo TEXT NOT NULL,
+  number INTEGER NOT NULL,
+  created_at TEXT NOT NULL
+);
+
+CREATE INDEX IF NOT EXISTS greptile_requests_pr_idx ON greptile_requests (repo, number);
+CREATE INDEX IF NOT EXISTS greptile_requests_created_idx ON greptile_requests (created_at);
+
 CREATE TABLE IF NOT EXISTS settings (
   key TEXT PRIMARY KEY,
   value TEXT NOT NULL
@@ -1695,6 +1706,36 @@ const deleteSupersededFailedMergesStmt = db.prepare(
 // A newer merge attempt is the PR's merge intent; older failures must not resurface after it resolves.
 export function deleteSupersededFailedMerges(repo: string, number: number, attemptId: number): void {
   deleteSupersededFailedMergesStmt.run(repo, number, attemptId);
+}
+
+const insertGreptileRequestStmt = db.prepare(
+  "INSERT INTO greptile_requests (mutation_id, repo, number, created_at) VALUES ($mutation_id, $repo, $number, $created_at)",
+);
+
+export function insertGreptileRequest(row: { mutation_id: number; repo: string; number: number; created_at: string }): void {
+  insertGreptileRequestStmt.run({ $mutation_id: row.mutation_id, $repo: row.repo, $number: row.number, $created_at: row.created_at });
+}
+
+const deleteGreptileRequestStmt = db.prepare("DELETE FROM greptile_requests WHERE mutation_id = ?");
+
+export function deleteGreptileRequest(mutationId: number): void {
+  deleteGreptileRequestStmt.run(mutationId);
+}
+
+const countGreptileRequestsSinceStmt = db.prepare<{ count: number }, [string]>(
+  "SELECT COUNT(*) AS count FROM greptile_requests WHERE created_at >= ?",
+);
+
+export function countGreptileRequestsSince(since: string): number {
+  return countGreptileRequestsSinceStmt.get(since)?.count ?? 0;
+}
+
+const prHasGreptileRequestStmt = db.prepare<{ found: number }, [string, number]>(
+  "SELECT 1 AS found FROM greptile_requests WHERE repo = ? AND number = ? LIMIT 1",
+);
+
+export function prHasGreptileRequest(repo: string, number: number): boolean {
+  return prHasGreptileRequestStmt.get(repo, number) !== null;
 }
 
 export interface PrIndexRow {

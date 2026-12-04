@@ -105,9 +105,15 @@ function countUnresolved(detail: PrDetail): number {
 
 const GREPTILE_LOGIN = "greptile-apps";
 const GREPTILE_CONFIDENCE_RE = /Confidence Score:\s*(\d)\/5/i;
+export const GREPTILE_MENTION_RE = /@greptile/i;
 
 type GreptileComments = { comments: { nodes: Array<{ author: { login: string } | null; body: string }> } };
 type GreptileThreads = { reviewThreads: { nodes: Array<{ isResolved: boolean; isOutdated: boolean; comments: { nodes: Array<{ author: { login: string } | null }> } }> } };
+type AuthoredBody = { author: { login: string } | null; body: string };
+type GreptileActivity = GreptileComments & {
+  reviews: { nodes: AuthoredBody[] };
+  reviewThreads: { nodes: Array<{ comments: { nodes: AuthoredBody[] } }> };
+};
 
 export function lastGreptileComment(detail: GreptileComments): string | null {
   const scored = detail.comments.nodes.filter((c) => c.author?.login === GREPTILE_LOGIN && GREPTILE_CONFIDENCE_RE.test(c.body));
@@ -118,6 +124,14 @@ export function greptileConfidence(detail: GreptileComments): number | null {
   const body = lastGreptileComment(detail);
   const match = body?.match(GREPTILE_CONFIDENCE_RE);
   return match ? Number(match[1]) : null;
+}
+
+export function greptileRequested(detail: GreptileActivity): boolean {
+  const asksGreptile = (node: AuthoredBody) => node.author?.login !== GREPTILE_LOGIN && GREPTILE_MENTION_RE.test(node.body);
+  return lastGreptileComment(detail) !== null
+    || detail.comments.nodes.some(asksGreptile)
+    || detail.reviews.nodes.some((review) => review.author?.login === GREPTILE_LOGIN || asksGreptile(review))
+    || detail.reviewThreads.nodes.some((thread) => thread.comments.nodes.some(asksGreptile));
 }
 
 // greptile embeds the commit its summary was written against as a link in the same comment

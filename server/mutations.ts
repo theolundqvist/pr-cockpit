@@ -1,11 +1,13 @@
 import { codeScanningAlertNumber, isCodeScanningThread, validateCodeScanningDismissal } from "../shared/codeScanning.js";
 import { revisionTaskChanges, setTasksByKey, taskChanges, taskStates } from "../shared/taskList.js";
 import {
+  deleteGreptileRequest,
   deleteMutation,
   deleteSupersededFailedMerges,
   getCachedPrDetail,
   getMutation,
   getPr,
+  insertGreptileRequest,
   insertMutation,
   listMutationsForPr,
   listRefreshingMutations,
@@ -55,6 +57,7 @@ import { isMergeMethod, isMergeMethodSource, mergeAllowedNow, MERGEABLE_NOW_STAT
 import { pendingReviewsEnabled } from "./settings.ts";
 import { invalidateInbox } from "./rendererInvalidation.ts";
 import { trackStep } from "./usageStats.ts";
+import { requestsGreptile } from "./greptileBudget.ts";
 
 export type TaskIntent = { key: string; checked: boolean };
 
@@ -250,13 +253,15 @@ export function enqueueMutation(params: {
     throw new Error("base branch cannot be empty");
   }
   if (params.payload.kind === "resolve-thread") requireResolutionThread(params.repo, params.number, params.payload);
+  const createdAt = new Date().toISOString();
   const id = insertMutation({
     repo: params.repo,
     number: params.number,
     kind: params.payload.kind,
     payload_json: JSON.stringify(params.payload),
-    created_at: new Date().toISOString(),
+    created_at: createdAt,
   });
+  if (requestsGreptile(params.payload)) insertGreptileRequest({ mutation_id: id, repo: params.repo, number: params.number, created_at: createdAt });
   if (params.cli) cliMutations.add(id);
   if (params.payload.kind === "merge") {
     deleteSupersededFailedMerges(params.repo, params.number, id);
@@ -282,6 +287,7 @@ export function discardMutation(id: number): void {
   cancelMutationRefresh(id);
   cliMutations.delete(id);
   deleteMutation(id);
+  deleteGreptileRequest(id);
   invalidateInbox();
 }
 
