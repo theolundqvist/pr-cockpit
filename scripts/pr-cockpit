@@ -901,6 +901,16 @@ if [[ "$command" = "cache-run" ]]; then
   exit 0
 fi
 
+mutation_hook="${COCKPIT_MUTATION_HOOK:-${XDG_CONFIG_HOME:-$HOME/.config}/pr-cockpit/mutation-hook}"
+if [[ "$mutation_command" = "1" && -x "$mutation_hook" ]]; then
+  if [[ "$body_file" = "-" ]]; then
+    body_file=$(mktemp)
+    trap 'rm -f "$body_file"' EXIT
+    cat >"$body_file"
+  fi
+  "$mutation_hook" "$command" "$repo" "$number" "$body_file" || exit $?
+fi
+
 if [[ "$mutation_command" = "1" ]]; then
   PR_COCKPIT_CLI_SESSION="$cli_session" "$bun_bin" -e '
 const [
