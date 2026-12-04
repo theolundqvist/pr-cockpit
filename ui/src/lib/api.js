@@ -802,3 +802,14 @@ export async function saveRestRecording(enabled) {
   });
   if (!res.ok) throw new Error((await res.json().catch(() => ({}))).error ?? `REST recording ${res.status}`);
 }
+
+export async function saveGreptileBudget(budget) {
+  const res = await fetch("/api/github-usage/greptile", {
+    method: "PUT",
+    headers: { "content-type": "application/json" },
+    body: JSON.stringify({ budget }),
+  });
+  const body = await res.json().catch(() => null);
+  if (!res.ok) throw new Error(body?.error ?? `Greptile cap ${res.status}`);
+  return body;
+}

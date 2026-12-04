@@ -1,5 +1,5 @@
 <script>
-  import { fetchGithubUsage, saveRestRecording, saveSettings } from "./api.js";
+  import { fetchGithubUsage, saveGreptileBudget, saveRestRecording, saveSettings } from "./api.js";
   import { cachedView, cacheView } from "./detailCache.js";
   import { prefs, setPrefs } from "./prefs.svelte.js";
   import { quotaIdentityLabel } from "./quotaImpact.js";
@@ -12,6 +12,8 @@
   let statsSaveError = $state(null);
   let reportsSaving = $state(false);
   let reportsSaveError = $state(null);
+  let greptileSaving = $state(false);
+  let greptileSaveError = $state(null);
 
   const number = new Intl.NumberFormat();
   const percent = (value, total) => total > 0 ? Math.min(100, (value / total) * 100) : 0;
@@ -102,6 +104,23 @@
     }
   }
 
+  async function setGreptileBudget(input) {
+    const text = input.value.trim();
+    const budget = text === "" ? null : Number(text);
+    if (budget === data.greptile.budget) return;
+    greptileSaving = true;
+    greptileSaveError = null;
+    try {
+      data = { ...data, greptile: await saveGreptileBudget(budget) };
+      cacheView("usage", data);
+    } catch (failure) {
+      input.value = data.greptile.budget ?? "";
+      greptileSaveError = failure.message;
+    } finally {
+      greptileSaving = false;
+    }
+  }
+
   $effect(() => {
     load().catch((failure) => (error = failure.message));
   });
@@ -161,6 +180,39 @@
       </span>
     </label>
   </section>
+
+  {#if data?.greptile}
+    {@const greptile = data.greptile}
+    <section class="greptile" aria-label="Greptile requests">
+      <div class="usage-head">
+        <div>
+          <span class="label">Greptile requests</span>
+          {#if greptileSaveError}
+            <span class="hint save-error" role="alert">{greptileSaveError}</span>
+          {/if}
+          <span class="hint">Agents get one per PR and share the cap over a rolling 30 days. Yours count but are never refused. Empty turns the cap off.</span>
+        </div>
+        <div class="greptile-cap" class:exhausted={greptile.budget !== null && greptile.used >= greptile.budget}>
+          <strong>{number.format(greptile.used)}</strong>
+          <span>of</span>
+          <input
+            class="cap-input"
+            type="number"
+            min="0"
+            step="1"
+            placeholder="no cap"
+            aria-label="Greptile cap"
+            data-event="greptile-cap"
+            value={greptile.budget ?? ""}
+            disabled={greptileSaving}
+            onkeydown={(event) => event.key === "Enter" && event.currentTarget.blur()}
+            onblur={(event) => setGreptileBudget(event.currentTarget)}
+          />
+          <span>in 30 days</span>
+        </div>
+      </div>
+    </section>
+  {/if}
 
     {#snippet restRecording(enabled)}
       <label class="check-field rest-recording">
@@ -632,12 +684,43 @@
   .rest-quota.exhausted strong { color: var(--fail); }
   .rest-recording,
   .error-reports { margin-top: 18px; }
-  .stats-sharing {
+  .stats-sharing,
+  .greptile {
     padding-bottom: 22px;
     border-bottom: 1px solid var(--border);
     margin-bottom: 22px;
   }
   .stats-sharing a { color: var(--link); }
+  .greptile-cap {
+    display: flex;
+    align-items: baseline;
+    gap: 8px;
+    flex: none;
+    color: var(--text-faint);
+    font-family: var(--mono);
+    font-size: 11px;
+  }
+  .greptile-cap strong {
+    color: var(--text);
+    font-family: var(--sans);
+    font-size: 23px;
+    font-weight: 500;
+  }
+  .greptile-cap.exhausted strong { color: var(--fail); }
+  .cap-input {
+    width: 84px;
+    min-height: 30px;
+    box-sizing: border-box;
+    padding: 4px 8px;
+    border: 1px solid transparent;
+    border-radius: var(--radius-sm);
+    background: var(--surface);
+    color: var(--text);
+    font-family: var(--sans);
+    font-size: 14px;
+  }
+  .cap-input:focus { outline: 2px solid var(--link); outline-offset: 2px; }
+  .cap-input:disabled { opacity: 0.6; }
   .check-field { display: flex; align-items: flex-start; gap: 10px; cursor: pointer; }
   .check-text { display: flex; flex-direction: column; gap: 2px; min-width: 0; }
   .check-label { color: var(--text); font-size: 13px; line-height: 21px; }
