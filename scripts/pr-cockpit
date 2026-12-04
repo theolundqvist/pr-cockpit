@@ -109,6 +109,8 @@ Use --body-file for an optional dismissal comment (maximum 280 characters).
 
 Default read output is Markdown. Successful mutations print one JSON result. Pins update
 Cockpit immediately; GitHub mutations wait for acceptance and Cockpit's cache refresh.
+An executable ~/.config/pr-cockpit/mutation-hook (or $COCKPIT_MUTATION_HOOK) runs before each
+mutation as HOOK COMMAND OWNER/REPO NUMBER BODY_FILE; a non-zero exit refuses the mutation.
 EOF
   exit "$status"
 }
