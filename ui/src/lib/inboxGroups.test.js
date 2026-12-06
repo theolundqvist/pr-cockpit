@@ -46,7 +46,7 @@ test("Kitchen and handoff sections lead the user's type sections, with Cooking l
   ]);
 });
 
-test("Kitchen takes precedence over marked-ready, approval, and pinning", () => {
+test("Kitchen takes precedence over approval, pinning, and marked-ready", () => {
   const ordered = pr(8, "feat: ordered handoff", {
     readyForReview: true,
     approvedForSafeMerge: true,
@@ -54,9 +54,13 @@ test("Kitchen takes precedence over marked-ready, approval, and pinning", () => 
     labels: [{ name: "kitchen: chef" }],
   });
   expect(groupsOf([ordered])).toEqual([["cooking", "Cooking", [8]]]);
-  expect(groupsOf([{ ...ordered, labels: [] }])).toEqual([["ready-review", "Marked ready", [8]]]);
-  expect(groupsOf([{ ...ordered, labels: [], readyForReview: false }])).toEqual([["approved", "Approved for safe merge", [8]]]);
-  expect(groupsOf([{ ...ordered, labels: [], readyForReview: false, approvedForSafeMerge: false }])).toEqual([["pinned", "Pinned", [8]]]);
+  expect(groupsOf([{ ...ordered, labels: [] }])).toEqual([["approved", "Approved for safe merge", [8]]]);
+  expect(groupsOf([{ ...ordered, labels: [], approvedForSafeMerge: false }])).toEqual([["pinned", "Pinned", [8]]]);
+  expect(groupsOf([{ ...ordered, labels: [], approvedForSafeMerge: false, rank: null }])).toEqual([["ready-review", "Marked ready", [8]]]);
+});
+
+test("a marked-ready PR whose merge failed leaves Marked ready for the failure section", () => {
+  expect(groupsOf([pr(9, "feat: handoff", { readyForReview: true, mergeFailed: true })])).toEqual([["merge-failed", "FAILED TO MERGE", [9]]]);
 });
 
 test("without the Kitchen section, labelled PRs fall back to their grouping", () => {

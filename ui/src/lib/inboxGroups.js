@@ -89,17 +89,18 @@ function featureCategories(ids) {
 // The inbox's section for one PR. `options`: `stack` from prStack, `grouping` (normalized pr_grouping),
 // `assignments` (manual groups by root key), `viewerLogin`, `cooking` (Kitchen sections active),
 // `readyReview` (marked-ready handoffs get their own section), and `safeMergeApproval`.
-// A burnt Kitchen order, active Kitchen stage, or failed merge outranks a marked-ready handoff,
-// approval, pinning, and grouping; stacks never pull either under a healthy ancestor. Kitchen labels
-// place only their own PR, so removing the order releases it to its remaining state.
+// A burnt Kitchen order, active Kitchen stage, failed merge, approval, or pin outranks a marked-ready
+// handoff, so Marked ready holds only PRs still awaiting a decision. All of these outrank grouping, and
+// stacks never pull them under a healthy ancestor. Kitchen labels place only their own PR, so removing
+// the order releases it to its remaining state.
 // Pins and approvals retain their saved state; approval places only its own PR, never the stack beneath it.
 export function inboxGroupId(pr, options) {
   if (options.cooking && isBurnt(pr)) return "burnt";
   if (options.cooking && cookingStage(pr)) return "cooking";
-  if (options.readyReview && pr.readyForReview === true) return "ready-review";
   if (pr.mergeFailed === true) return "merge-failed";
   if (isApprovedForSafeMerge(pr, options.safeMergeApproval)) return "approved";
   if (pr.rank != null) return "pinned";
+  if (options.readyReview && pr.readyForReview === true) return "ready-review";
   const root = topUnit(options.stack, pr);
   return options.grouping.mode === "status" ? classify(root, options.viewerLogin).group
     : categoryForPr(root.title, options.grouping, options.assignments[prKey(root)]);
