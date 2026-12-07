@@ -409,7 +409,10 @@ async function warmGeneratedFiles(): Promise<void> {
           url.searchParams.set("head", context.head);
           url.searchParams.set("mode", "three-dot");
           const response = (await proxyReplicaRequest(new Request(url.href), url))!;
-          if (!response.ok) throw new Error(`Generated file source returned HTTP ${response.status}`);
+          // 503 is transient: the source is still cloning the repo (and keeps going without us) or is unreachable.
+          // The next inbox read asks again.
+          if (response.status === 503) continue;
+          if (!response.ok) throw new Error(`Generated file source returned HTTP ${response.status}: ${await response.text()}`);
           const data: unknown = await response.json();
           if (!data || typeof data !== "object" || !("status" in data) || data.status !== "ok"
             || !("paths" in data) || !Array.isArray(data.paths) || !data.paths.every((path: unknown) => typeof path === "string")) {
@@ -425,7 +428,11 @@ async function warmGeneratedFiles(): Promise<void> {
         generatedFileStats.set(key, { base: context.base, head: context.head, testSource: context.testPattern.source, ...stats });
         invalidateInbox();
       } catch (error) {
-        console.error(`generated file rules failed for ${key}:`, error);
+        // A repo the source cannot mirror fails the same way on every read, and each read costs it a git fetch, so
+        // this head keeps its full line counts until it changes.
+        console.error(`generated file rules failed for ${key}; counting its generated files until the head changes:`, error);
+        const stats = statsExcludingFiles(context.additions, context.deletions, context.files, context.testPattern, noGeneratedPaths);
+        generatedFileStats.set(key, { base: context.base, head: context.head, testSource: context.testPattern.source, ...stats });
       } finally {
         if (generatedFileQueue.get(key) === context) generatedFileQueue.delete(key);
       }
@@ -2283,7 +2290,8 @@ async function handlePrGeneratedFiles(owner: string, repo: string, number: strin
       await fetchMirror(repoName, INCREMENTAL_FETCH_TIMEOUT_MS);
       result = await generatedFilesFromMirror(repoName, baseCommit, diffHead, params.mode);
     }
-    if (result.status !== "ok") return json({ error: "Generated file rules are still loading", building: true }, 503, { "retry-after": "5" });
+    // The mirror was just fetched, so a commit it still lacks will not arrive by asking again.
+    if (result.status !== "ok") return json({ error: "The PR's commits are not in the repository mirror", status: result.status }, 404);
     return json(result);
   } catch (error) {
     return mirrorErrorResponse(repoName, error);
