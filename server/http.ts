@@ -397,6 +397,9 @@ async function warmGeneratedFiles(): Promise<void> {
   generatedFileWorkerRunning = true;
   try {
     while (generatedFileQueue.size) {
+      // A replica cut off from its source would fail every queued PR on every inbox read; the queue stays for
+      // the inbox read after it reconnects.
+      if (replicaEnabled() && !replicaStatus().connected) return;
       const [key, context] = generatedFileQueue.entries().next().value!;
       try {
         let paths: readonly string[];

@@ -119,7 +119,11 @@ function parseReplicaSnapshot(value: unknown): ReplicaSnapshot {
     },
   };
 }
-let tunnel: Subprocess<"ignore", "ignore", "pipe"> | null = null;
+
+type Tunnel = { process: Subprocess<"ignore", "ignore", "pipe">; ready: Promise<void> };
+let tunnel: Tunnel | null = null;
+// Failed syncs since the last success; an unreachable source fails every sync, so only an outage's first is logged.
+let syncFailures = 0;
 let syncTimer: Timer | null = null;
 let syncInFlight: Promise<void> | null = null;
 let sourceEvents: WebSocket | null = null;
@@ -196,8 +200,13 @@ async function waitForTunnel(process: Subprocess<"ignore", "ignore", "pipe">): P
   throw failure instanceof Error ? failure : new Error("SSH tunnel did not become ready");
 }
 
-async function ensureTunnel(): Promise<void> {
-  if (tunnel?.exitCode === null) return;
+// Requests share the starting tunnel's readiness: one that skipped ahead of it would be refused and kill it.
+async function ensureTunnel(): Promise<Tunnel> {
+  if (tunnel && tunnel.process.exitCode === null) {
+    const current = tunnel;
+    await current.ready;
+    return current;
+  }
   const host = replicaSshHost();
   if (!host) throw new Error("No replica SSH host configured");
   const process = Bun.spawn([
@@ -210,20 +219,29 @@ async function ensureTunnel(): Promise<void> {
     "-L", `127.0.0.1:${TUNNEL_PORT}:127.0.0.1:${SOURCE_PORT}`,
     host,
   ], { stdin: "ignore", stdout: "ignore", stderr: "pipe" });
-  tunnel = process;
+  const current: Tunnel = { process, ready: waitForTunnel(process) };
+  tunnel = current;
   process.exited.then(async (code) => {
     const error = (await new Response(process.stderr).text()).trim();
-    if (tunnel !== process) return;
+    if (tunnel !== current) return;
     state = { ...state, connected: false, lastError: error || `SSH tunnel exited with code ${code}` };
     tunnel = null;
   });
-  await waitForTunnel(process);
+  try {
+    await current.ready;
+  } catch (error) {
+    dropTunnel(current);
+    throw error;
+  }
   state = { ...state, host, connected: true, lastError: null };
+  return current;
 }
 
-// ssh can outlive its local forward (a hung reconnect), so any failed source request replaces the tunnel.
-function dropTunnel(): void {
-  tunnel?.kill();
+// ssh can outlive its local forward (a hung reconnect), so a failed source request replaces the tunnel it used,
+// never a newer one another request already started.
+function dropTunnel(used: Tunnel | null): void {
+  if (!used || tunnel !== used) return;
+  used.process.kill();
   tunnel = null;
 }
 
@@ -251,8 +269,9 @@ export function importInboxReplica(tables: InboxReplica): void {
 async function syncReplica(): Promise<void> {
   if (syncInFlight) return syncInFlight;
   syncInFlight = (async () => {
+    let used: Tunnel | null = null;
     try {
-      await ensureTunnel();
+      used = await ensureTunnel();
       ensureSourceEvents();
       const headers = new Headers();
       if (state.revision) headers.set("if-none-match", state.revision);
@@ -264,6 +283,7 @@ async function syncReplica(): Promise<void> {
         const sourceLastPollAt = response.headers.get("x-pr-cockpit-last-poll-at") || null;
         setLastPollAt(sourceLastPollAt);
         state = { ...state, connected: true, lastSyncedAt: new Date().toISOString(), lastError: null };
+        logSyncRecovery();
         if (sourceLastPollAt) publishPollCompleted(sourceLastPollAt);
         return;
       }
@@ -284,17 +304,24 @@ async function syncReplica(): Promise<void> {
         viewerLogin: snapshot.viewerLogin,
         revision: snapshot.revision,
       };
+      logSyncRecovery();
       invalidateInbox();
       if (snapshot.lastPollAt) publishPollCompleted(snapshot.lastPollAt);
     } catch (error) {
-      dropTunnel();
+      dropTunnel(used);
       state = { ...state, connected: false, lastError: error instanceof Error ? error.message : String(error) };
-      console.error(`replica sync failed for ${replicaSshHost()}:`, error);
+      if (syncFailures++ === 0) console.error(`replica sync failed for ${replicaSshHost()}; retrying every ${SYNC_INTERVAL_MS / 1000}s:`, error);
     }
   })().finally(() => {
     syncInFlight = null;
   });
   return syncInFlight;
+}
+
+function logSyncRecovery(): void {
+  if (syncFailures === 0) return;
+  console.error(`replica sync for ${replicaSshHost()} recovered after ${syncFailures} failed attempts`);
+  syncFailures = 0;
 }
 
 // Replicas only mirror the source's merge-approval flag: change it at the source and accept only the value the
@@ -337,7 +364,7 @@ export async function startReplicaSync(): Promise<() => void> {
     syncTimer = null;
     sourceEvents?.close();
     sourceEvents = null;
-    tunnel?.kill();
+    tunnel?.process.kill();
     tunnel = null;
   };
 }
@@ -407,8 +434,9 @@ export async function proxyReplicaRequest(request: Request, url: URL): Promise<R
       return Response.json({ error: "pending reviews are disabled" }, { status: 400 });
     }
   }
+  let used: Tunnel | null = null;
   try {
-    await ensureTunnel();
+    used = await ensureTunnel();
     const headers = new Headers(request.headers);
     headers.delete("host");
     if (pendingEnabled) headers.set("x-pr-cockpit-replica-pending-reviews", "1");
@@ -429,7 +457,7 @@ export async function proxyReplicaRequest(request: Request, url: URL): Promise<R
     if (upstream.ok && request.method !== "GET" && request.method !== "HEAD") void syncReplica();
     return response;
   } catch (error) {
-    dropTunnel();
+    dropTunnel(used);
     state = { ...state, connected: false, lastError: error instanceof Error ? error.message : String(error) };
     return Response.json({ error: `PR Cockpit source ${replicaSshHost()} is unavailable` }, { status: 503 });
   }

@@ -465,6 +465,57 @@ test("a replica replaces an ssh tunnel that is still running but no longer forwa
   }
 });
 
+test("concurrent requests share one starting ssh tunnel instead of killing it", async () => {
+  const root = mkdtempSync(join(tmpdir(), "pr-cockpit-replica-tunnel-race-"));
+  const sourcePort = reservePort();
+  const bin = join(root, "bin");
+  const spawns = join(root, "spawns");
+  mkdirSync(bin);
+  writeFileSync(join(bin, "ssh"), `#!/usr/bin/env bash\necho spawned >> ${JSON.stringify(spawns)}\nwhile kill -0 "$PPID" 2>/dev/null; do sleep 0.1; done\n`);
+  chmodSync(join(bin, "ssh"), 0o755);
+  const scenario = `
+    const db = await import(${JSON.stringify(new URL("./db.ts", import.meta.url).href)});
+    const { proxyReplicaRequest } = await import(${JSON.stringify(new URL("./replica.ts", import.meta.url).href)});
+    db.setSetting("replica_ssh_host", "fixture-source");
+    // The forward comes up a moment after ssh starts, as a real handshake does.
+    let source;
+    setTimeout(() => {
+      source = Bun.serve({ port: ${sourcePort}, fetch: () => Response.json({ ok: true }) });
+    }, 400);
+    const url = new URL("http://127.0.0.1/api/pr/acme/api/7");
+    const statuses = await Promise.all(Array.from({ length: 8 }, () => proxyReplicaRequest(new Request(url), url).then((response) => response?.status)));
+    source.stop(true);
+    const fs = require("node:fs");
+    const tunnels = fs.existsSync(${JSON.stringify(spawns)}) ? fs.readFileSync(${JSON.stringify(spawns)}, "utf8").split("\\n").filter(Boolean).length : 0;
+    console.log(JSON.stringify({ statuses, tunnels }));
+    process.exit(0);
+  `;
+
+  try {
+    const child = Bun.spawn([Bun.which("bun") ?? "bun", "-e", scenario], {
+      env: {
+        ...Bun.env,
+        PATH: `${bin}:${Bun.env.PATH}`,
+        COCKPIT_DATA_DIR: join(root, "replica"),
+        COCKPIT_MOCK: "",
+        COCKPIT_REPLICA_SSH_HOST: "fixture-source",
+        COCKPIT_REPLICA_LOCAL_PORT: String(sourcePort),
+      },
+      stdout: "pipe",
+      stderr: "pipe",
+    });
+    const [exitCode, stdout, stderr] = await Promise.all([
+      child.exited,
+      new Response(child.stdout).text(),
+      new Response(child.stderr).text(),
+    ]);
+    if (exitCode !== 0) throw new Error(stderr);
+    expect(JSON.parse(stdout.trim().split("\n").at(-1)!)).toEqual({ statuses: Array(8).fill(200), tunnels: 1 });
+  } finally {
+    rmSync(root, { recursive: true, force: true });
+  }
+});
+
 test("a replica mirrors its source's merge-approval flag and rows, and toggles only through the source", async () => {
   const root = mkdtempSync(join(tmpdir(), "pr-cockpit-replica-approvals-"));
   const sourcePort = reservePort();
