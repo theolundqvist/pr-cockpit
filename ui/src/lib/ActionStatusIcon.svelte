@@ -66,9 +66,10 @@
   .status-spinner circle {
     stroke-dasharray: 24 14;
   }
-  /* Rotating the inner SVG circle invalidates page layout on every animation frame,
-     including while the checks sidebar is offscreen. Rotate the fixed-size SVG instead. */
-  .status-spinner {
+  /* Rotating the inner SVG circle invalidates page layout on every animation frame, and rotating the SVG
+     root still recalculates style on the main thread every frame in the shell's Chromium (about a quarter of
+     a core for a PR's pending checks at 120 Hz). Rotate the HTML box, whose transform animation is composited. */
+  .status-icon.wait {
     transform-origin: center;
     animation: status-spin 0.9s linear infinite;
   }
@@ -76,6 +77,6 @@
     to { transform: rotate(360deg); }
   }
   @media (prefers-reduced-motion: reduce) {
-    .status-spinner { animation: none; }
+    .status-icon.wait { animation: none; }
   }
 </style>
