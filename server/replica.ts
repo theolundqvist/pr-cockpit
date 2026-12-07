@@ -123,6 +123,8 @@ function parseReplicaSnapshot(value: unknown): ReplicaSnapshot {
 
 type Tunnel = { process: Subprocess<"ignore", "ignore", "pipe">; ready: Promise<void> };
 let tunnel: Tunnel | null = null;
+// Why the last tunnel failed to come up, until one does. Only the sync loop retries an unreachable source.
+let tunnelFailure: Error | null = null;
 // Failed syncs since the last success; an unreachable source fails every sync, so only an outage's first is logged.
 let syncFailures = 0;
 let syncTimer: Timer | null = null;
@@ -201,8 +203,10 @@ async function waitForTunnel(process: Subprocess<"ignore", "ignore", "pipe">): P
   throw failure instanceof Error ? failure : new Error("SSH tunnel did not become ready");
 }
 
-// Requests share the starting tunnel's readiness: one that skipped ahead of it would be refused and kill it.
-async function ensureTunnel(): Promise<Tunnel> {
+// Requests share the starting tunnel's readiness: one that skipped ahead of it would be refused and kill it. While the
+// source is unreachable, a request fails at once instead of waiting out another start; the sync loop retries it.
+async function ensureTunnel(retry = false): Promise<Tunnel> {
+  if (tunnelFailure && !retry) throw tunnelFailure;
   if (tunnel && tunnel.process.exitCode === null) {
     const current = tunnel;
     await current.ready;
@@ -231,9 +235,11 @@ async function ensureTunnel(): Promise<Tunnel> {
   try {
     await current.ready;
   } catch (error) {
+    tunnelFailure = error instanceof Error ? error : new Error(String(error));
     dropTunnel(current);
     throw error;
   }
+  tunnelFailure = null;
   state = { ...state, host, connected: true, lastError: null };
   return current;
 }
@@ -275,7 +281,7 @@ async function syncReplica(): Promise<void> {
   syncInFlight = (async () => {
     let used: Tunnel | null = null;
     try {
-      used = await ensureTunnel();
+      used = await ensureTunnel(true);
       ensureSourceEvents();
       const headers = new Headers();
       if (state.revision) headers.set("if-none-match", state.revision);
