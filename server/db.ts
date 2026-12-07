@@ -1638,12 +1638,12 @@ export function listMutationsForPr(repo: string, number: number): MutationRow[] 
   return listMutationsForPrStmt.all(repo, number);
 }
 
-const nextPendingMutationStmt = db.prepare<MutationRow, []>(
-  "SELECT * FROM mutations WHERE state = 'pending' ORDER BY id ASC LIMIT 1",
+const listPendingMutationsStmt = db.prepare<MutationRow, []>(
+  "SELECT * FROM mutations WHERE state = 'pending' ORDER BY id ASC",
 );
 
-export function nextPendingMutation(): MutationRow | null {
-  return nextPendingMutationStmt.get() ?? null;
+export function listPendingMutations(): MutationRow[] {
+  return listPendingMutationsStmt.all();
 }
 
 const getMutationStmt = db.prepare<MutationRow, [number]>("SELECT * FROM mutations WHERE id = ?");

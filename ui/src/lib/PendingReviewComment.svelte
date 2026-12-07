@@ -66,8 +66,8 @@
 <div class="pending-comment" class:removing={deleteMutation?.state === "pending"}>
   <div class="pending-head">
     <span class="draft-label">Pending review comment</span>
-    {#if editMutation}<MutationBadge state={editMutation.state} onRetry={() => editMutation.onRetry()} onDiscard={() => editMutation.onDiscard()} />{/if}
-    {#if deleteMutation}<MutationBadge state={deleteMutation.state} onRetry={() => deleteMutation.onRetry()} onDiscard={() => deleteMutation.onDiscard()} />{/if}
+    {#if editMutation}<MutationBadge state={editMutation.state} accepted={editMutation.accepted} onRetry={() => editMutation.onRetry()} onDiscard={() => editMutation.onDiscard()} />{/if}
+    {#if deleteMutation}<MutationBadge state={deleteMutation.state} accepted={deleteMutation.accepted} onRetry={() => deleteMutation.onRetry()} onDiscard={() => deleteMutation.onDiscard()} />{/if}
   </div>
   {#if actionError}<div class="action-error" role="alert">{actionError}</div>{/if}
   {#if editing}

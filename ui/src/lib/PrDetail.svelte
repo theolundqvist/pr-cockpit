@@ -3089,7 +3089,7 @@
                 <h1>{displayTitle}</h1>
                 {#if editTitleMutation}
                   <div class="title-mutation">
-                    <MutationBadge state={editTitleMutation.state} pendingLabel="SAVING…" onRetry={() => handleRetry(editTitleMutation.id)} onDiscard={() => handleDiscard(editTitleMutation.id)} />
+                    <MutationBadge state={editTitleMutation.state} accepted={editTitleMutation.accepted} pendingLabel="SAVING…" acceptedLabel="SAVED" onRetry={() => handleRetry(editTitleMutation.id)} onDiscard={() => handleDiscard(editTitleMutation.id)} />
                     {#if editTitleMutation.error}<span class="mut-error">{editTitleMutation.error}</span>{/if}
                   </div>
                 {:else}
@@ -3600,7 +3600,7 @@
                 <div class="md" bind:this={descriptionEl} onchange={toggleTask} use:imageFallback use:mermaidDiagrams={theme.name + "" + displayBody}>{@html descriptionHtml}</div>
                 {#if editBodyMutation}
                   <div class="body-mut">
-                    <MutationBadge state={editBodyMutation.state} onRetry={() => handleRetry(editBodyMutation.id)} onDiscard={() => handleDiscard(editBodyMutation.id)} />
+                    <MutationBadge state={editBodyMutation.state} accepted={editBodyMutation.accepted} onRetry={() => handleRetry(editBodyMutation.id)} onDiscard={() => handleDiscard(editBodyMutation.id)} />
                     {#if editBodyMutation.error}<span class="mut-error">{editBodyMutation.error}</span>{/if}
                   </div>
                 {/if}
@@ -3692,7 +3692,7 @@
                 <div class="event">
                   <div class="event-head">
                     <span class="author">you</span>
-                    <MutationBadge state={event.mutation.state} onRetry={() => handleRetry(event.mutation.id)} onDiscard={() => handleDiscard(event.mutation.id)} />
+                    <MutationBadge state={event.mutation.state} accepted={event.mutation.accepted} onRetry={() => handleRetry(event.mutation.id)} onDiscard={() => handleDiscard(event.mutation.id)} />
                   </div>
                   <div class="event-body">
                     <div class="md">{@html renderMarkdown(event.mutation.payload.body)}</div>
@@ -4052,6 +4052,7 @@
                 <div class="am-mut">
                   <MutationBadge
                     state={autoMergeMutation.state}
+                    accepted={autoMergeMutation.accepted}
                     onRetry={() => handleRetry(autoMergeMutation.id)}
                     onDiscard={() => handleDiscard(autoMergeMutation.id)}
                   />
@@ -4158,6 +4159,7 @@
                 <div class="verdict-badge">
                   <MutationBadge
                     state={verdictMutation.state}
+                    accepted={verdictMutation.accepted}
                     onRetry={() => handleRetry(verdictMutation.id)}
                     onDiscard={() => handleDiscard(verdictMutation.id)}
                   />
@@ -4250,7 +4252,7 @@
                   <div class="reviewer pending-person">
                     <Avatar {login} url={avatarFor(login)} size={16} />
                     <span>{login}</span>
-                    <MutationBadge state={m.state} onRetry={() => handleRetry(m.id)} onDiscard={() => handleDiscard(m.id)} />
+                    <MutationBadge state={m.state} accepted={m.accepted} onRetry={() => handleRetry(m.id)} onDiscard={() => handleDiscard(m.id)} />
                   </div>
                 {/each}
               {/each}

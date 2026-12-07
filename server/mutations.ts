@@ -11,7 +11,7 @@ import {
   insertMutation,
   listMutationsForPr,
   listRefreshingMutations,
-  nextPendingMutation,
+  listPendingMutations,
   setAutoMergeArmed,
   setMutationRefreshing,
   setMutationState,
@@ -51,6 +51,7 @@ import {
 } from "./github.ts";
 import { withGithubUsageSource } from "./githubUsage.ts";
 import { pollOnce, refreshPr } from "./poller.ts";
+import { prKeyOf } from "./prKey.ts";
 import { killFixerAgent, launchFixerAgent } from "./agents.ts";
 import { refreshRepoUsers } from "./repoUsers.ts";
 import { isMergeMethod, isMergeMethodSource, mergeAllowedNow, MERGEABLE_NOW_STATES, mergeWithLearning, mergeWithSelection, type MergeMethod, type MergeMethodSource } from "./mergeMethod.ts";
@@ -617,6 +618,20 @@ const mutationCompletionDependencies: MutationCompletionDependencies = {
   setMutationState,
 };
 
+// Writes that change only the review part of a PR (reviews, comments, threads, decision) confirm against that
+// part alone, a single read instead of a full refresh with its checks pages; big PRs took 3-6 s for the latter.
+const REVIEW_SCOPED_KINDS: Record<string, true> = {
+  "comment": true,
+  "reply-to-thread": true,
+  "resolve-thread": true,
+  "review-verdict": true,
+  "inline-comment": true,
+  "pending-inline-comment": true,
+  "edit-pending-comment": true,
+  "delete-pending-comment": true,
+  "discard-pending-review": true,
+};
+
 export async function finalizeMutation(
   row: Pick<MutationRow, "id" | "repo" | "number" | "kind" | "payload_json" | "created_at">,
   merged: boolean,
@@ -627,8 +642,9 @@ export async function finalizeMutation(
     cancelMutationRefresh(row.id);
     return;
   }
+  const scope = REVIEW_SCOPED_KINDS[row.kind] ? "review" : "all";
   try {
-    await dependencies.refreshPr(row.repo, row.number, "mutation recovery", "all", "detail");
+    await dependencies.refreshPr(row.repo, row.number, "mutation recovery", scope, "detail");
     if (merged) await dependencies.pollOnce();
     if (!mutationReflected(row)) throw new Error("refreshed cache does not contain the accepted change");
   } catch (err) {
@@ -641,6 +657,12 @@ export async function finalizeMutation(
   }
   cancelMutationRefresh(row.id);
   dependencies.deleteMutation(row.id);
+  // A verdict also moves state outside the review part, such as mergeability; that full read follows off the queue.
+  if (scope === "review") {
+    void dependencies.refreshPr(row.repo, row.number, "mutation recovery", "all", "detail").catch((error) => {
+      console.warn(`refresh after ${row.kind} of ${row.repo}#${row.number} failed: ${error instanceof Error ? error.message : String(error)}`);
+    });
+  }
 }
 
 export async function recoverRefreshingMutations(
@@ -697,25 +719,71 @@ async function startMutation(row: MutationRow, dependencies: MutationProcessorDe
   return { settled: finalizeMutation(row, merged, dependencies) };
 }
 
-// Later writes wait for a confirmation so they see its refreshed cache, but GitHub already holds the
-// write, so one refresh that never settles must not stall every repository's queue behind it.
+// Writes reach GitHub one at a time. A PR's later writes wait for its accepted write to reach the cache, since they
+// may read it, but GitHub already holds the write, so a refresh that never settles holds that PR for at most this long.
+// Other PRs never wait on that confirmation, and the user's own writes go before agents' CLI writes.
 const CONFIRMATION_WAIT_MS = 15_000;
+// Writes that read no cached PR state an earlier write on the same PR could change skip its confirmation wait;
+// they still run after every earlier write on their PR.
+const CACHE_INDEPENDENT_KINDS: Record<string, true> = {
+  "comment": true,
+  "reply-to-thread": true,
+  "review-verdict": true,
+  "assign": true,
+  "unassign": true,
+  "request-reviewers": true,
+  "unrequest-reviewers": true,
+  "add-labels": true,
+  "remove-labels": true,
+};
 
 let draining = false;
+let wakeDrain: (() => void) | null = null;
 
 export function kickWorker(): void {
-  if (draining) return;
+  if (draining) {
+    wakeDrain?.();
+    return;
+  }
   draining = true;
   drainQueue().finally(() => {
     draining = false;
   });
 }
 
+// The oldest pending write of each PR is its only candidate; a user's write goes before an agent's.
+function nextRunnableMutation(confirming: ReadonlyMap<string, unknown>): MutationRow | null {
+  const seen = new Set<string>();
+  let agentRow: MutationRow | null = null;
+  for (const row of listPendingMutations()) {
+    const key = prKeyOf(row.repo, row.number);
+    if (seen.has(key)) continue;
+    seen.add(key);
+    if (confirming.has(key) && !CACHE_INDEPENDENT_KINDS[row.kind]) continue;
+    if (!cliMutations.has(row.id)) return row;
+    agentRow ??= row;
+  }
+  return agentRow;
+}
+
 export async function drainQueue(dependencies = mutationProcessorDependencies, confirmationWaitMs = CONFIRMATION_WAIT_MS): Promise<void> {
-  let row = nextPendingMutation();
-  while (row) {
+  const confirming = new Map<string, Promise<void>>();
+  for (;;) {
+    const row = nextRunnableMutation(confirming);
+    if (!row) {
+      if (!confirming.size) return;
+      // A confirmation ending or a new write (kickWorker) may make a row runnable.
+      const woken = Promise.withResolvers<void>();
+      wakeDrain = woken.resolve;
+      await Promise.race([...confirming.values(), woken.promise]);
+      wakeDrain = null;
+      continue;
+    }
+    const key = prKeyOf(row.repo, row.number);
     const { settled } = await startMutation(row, dependencies);
-    await Promise.race([settled, Bun.sleep(confirmationWaitMs)]);
-    row = nextPendingMutation();
+    const confirmation: Promise<void> = Promise.race([settled, Bun.sleep(confirmationWaitMs)]).then(() => {
+      if (confirming.get(key) === confirmation) confirming.delete(key);
+    });
+    confirming.set(key, confirmation);
   }
 }

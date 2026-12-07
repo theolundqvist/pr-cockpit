@@ -1990,7 +1990,7 @@
         <div class="ip pending-review-ip">
           <div class="ip-head">
             <span class="draft-label">Pending review comment</span>
-            <MutationBadge state={m.state} onRetry={() => onRetryMutation(m.id)} onDiscard={() => onDiscardMutation(m.id)} />
+            <MutationBadge state={m.state} accepted={m.accepted} onRetry={() => onRetryMutation(m.id)} onDiscard={() => onDiscardMutation(m.id)} />
           </div>
           {#if m.state === "failed" && m.error}<div class="ip-error">{m.error}</div>{/if}
           <div class="md">{@html renderMarkdown(m.payload.body)}</div>
@@ -2000,7 +2000,7 @@
         <div class="ip">
           <div class="ip-head">
             <span class="ip-author">you</span>
-            <MutationBadge state={m.state} onRetry={() => onRetryMutation(m.id)} onDiscard={() => onDiscardMutation(m.id)} />
+            <MutationBadge state={m.state} accepted={m.accepted} onRetry={() => onRetryMutation(m.id)} onDiscard={() => onDiscardMutation(m.id)} />
           </div>
           {#if m.state === "failed" && m.error}<div class="ip-error">{m.error}</div>{/if}
           <div class="md">{@html renderMarkdown(m.payload.body)}</div>

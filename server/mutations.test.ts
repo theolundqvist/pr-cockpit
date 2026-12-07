@@ -61,11 +61,11 @@ test("applied mutations remain pending through refresh without becoming retryabl
     await running;
     const completedCount = db.listMutationsForPr(repo, 102).length;
 
-    let retryRefreshes = 0;
+    const retryRefreshes = [];
     const retryingRow = insert(110);
-    await processMutation(retryingRow, dependencies(async () => {
-      retryRefreshes++;
-      if (retryRefreshes === 1) throw new Error("refresh unavailable");
+    await processMutation(retryingRow, dependencies(async (_repo, _number, _source, scope) => {
+      retryRefreshes.push(scope);
+      if (retryRefreshes.length === 1) throw new Error("refresh unavailable");
     }));
     const scheduledRetry = scheduledRecoveries.shift();
     await scheduledRetry.retry();
@@ -132,7 +132,7 @@ test("applied mutations remain pending through refresh without becoming retryabl
     db.failInterruptedMutations();
     const recovered = [];
     await recoverRefreshingMutations({
-      refreshPr: async (_repo, number) => { recovered.push(number); },
+      refreshPr: async (_repo, number, _source, scope) => { recovered.push(number + ":" + scope); },
       pollOnce: async () => {},
       deleteMutation: db.deleteMutation,
       setMutationState: db.setMutationState,
@@ -189,7 +189,8 @@ test("applied mutations remain pending through refresh without becoming retryabl
     expect(result.apiStateWhileRefreshing).toBe("pending");
     expect(result.completedCount).toBe(0);
     expect(result.retryingCount).toBe(0);
-    expect(result.retryRefreshes).toBe(2);
+    // A thread resolution confirms against the review part alone; the full refresh follows once it is confirmed.
+    expect(result.retryRefreshes).toEqual(["review", "review", "all"]);
     expect(result.scheduledRetryId).toBeGreaterThan(0);
     expect(result.refreshFailure).toEqual({ state: "refreshing", error: "GitHub accepted resolve-thread, but cache refresh failed: refresh unavailable" });
     expect(result.unconfirmedEdit).toEqual({ state: "refreshing", error: "GitHub accepted edit-body, but cache refresh failed: refreshed cache does not contain the accepted change" });
@@ -206,7 +207,8 @@ test("applied mutations remain pending through refresh without becoming retryabl
       error: "GitHub accepted comment, but cache refresh failed: refreshed cache does not contain the accepted change",
       commentNodeId: "mock-comment",
     });
-    expect(result.recovered).toEqual([103, 106, 112, 108, 104, 109]);
+    // Confirmed review-part writes are followed by a full refresh; unconfirmed ones (112, 108) are not.
+    expect(result.recovered).toEqual(["103:review", "103:all", "106:all", "112:review", "108:review", "104:review", "104:all", "109:review", "109:all"]);
     expect(result.unconfirmedAfterRecovery).toBe(1);
     // A write that never started survives a restart; only the one in flight may have reached GitHub.
     expect(result.interruptedPending).toEqual({ state: "pending", error: null });
@@ -261,6 +263,56 @@ test("a confirmation refresh that never settles does not hold later writes", asy
       executed: ["merge", "label"],
       remaining: ["refreshing", null],
     });
+  } finally {
+    rmSync(dataDir, { recursive: true, force: true });
+  }
+});
+
+test("a write runs while an earlier write's confirmation is outstanding unless it reads that PR's cache", async () => {
+  const dataDir = mkdtempSync(join(tmpdir(), "pr-cockpit-mutation-lanes-"));
+  const scenario = `
+    const db = await import(${JSON.stringify(new URL("./db.ts", import.meta.url).href)});
+    const { drainQueue } = await import(${JSON.stringify(new URL("./mutations.ts", import.meta.url).href)});
+    const insert = (number, payload) => db.insertMutation({
+      repo: "fixture/cockpit", number, kind: payload.kind, created_at: new Date().toISOString(), payload_json: JSON.stringify(payload),
+    });
+    const edit = insert(1, { kind: "edit-body", body: "agent body" });
+    const verdict = insert(1, { kind: "review-verdict", event: "APPROVE", body: "" });
+    const otherEdit = insert(3, { kind: "edit-body", body: "agent body" });
+    const nextEdit = insert(3, { kind: "edit-body", body: "later body" });
+    const other = insert(2, { kind: "resolve-thread", threadId: "thread-1", resolved: true });
+    const names = { [edit]: "edit", [verdict]: "verdict", [otherEdit]: "otherEdit", [nextEdit]: "nextEdit", [other]: "other" };
+    const executed = [];
+    // Confirmations on PRs 1 and 3 never settle inside the test; only the confirmation wait would release them.
+    void drainQueue({
+      executeMutation: async (row) => { executed.push(names[row.id]); return false; },
+      refreshPr: (_repo, number) => number === 2 ? Promise.resolve() : new Promise(() => {}),
+      pollOnce: async () => {},
+      deleteMutation: db.deleteMutation,
+      setMutationRefreshing: db.setMutationRefreshing,
+      setMutationState: db.setMutationState,
+      scheduleRecovery: () => {},
+    }, 60_000);
+    for (let waited = 0; executed.length < 4 && waited < 2_000; waited += 10) await Bun.sleep(10);
+    console.log(JSON.stringify({ executed }));
+    process.exit(0);
+  `;
+
+  try {
+    const child = Bun.spawn([Bun.which("bun") ?? "bun", "-e", scenario], {
+      env: { ...Bun.env, COCKPIT_DATA_DIR: dataDir, COCKPIT_MOCK: "1" },
+      stdout: "pipe",
+      stderr: "pipe",
+    });
+    const [exitCode, stdout, stderr] = await Promise.all([
+      child.exited,
+      new Response(child.stdout).text(),
+      new Response(child.stderr).text(),
+    ]);
+    if (exitCode !== 0) throw new Error(stderr);
+    // A verdict reads no cache, so it follows the agent's edit on its PR at once; a second edit reads the first's
+    // cache and waits for it, while another PR's write never does.
+    expect(JSON.parse(stdout.trim().split("\n").at(-1)!)).toEqual({ executed: ["edit", "verdict", "otherEdit", "other"] });
   } finally {
     rmSync(dataDir, { recursive: true, force: true });
   }

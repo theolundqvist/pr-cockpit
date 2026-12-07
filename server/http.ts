@@ -3961,6 +3961,8 @@ function serializeMutation(row: MutationRow) {
     kind: row.kind,
     payload: JSON.parse(row.payload_json),
     state: row.state === "refreshing" || row.state === "running" ? "pending" : row.state,
+    // GitHub took the write; only the cache refresh that confirms it is outstanding.
+    accepted: row.state === "refreshing",
     error: row.error,
     createdAt: row.created_at,
   };
