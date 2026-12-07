@@ -18,6 +18,7 @@ import {
 import { reconcileForwarders } from "./forwarders.ts";
 import { refreshCachedPrDetail } from "./cachedPrDetail.ts";
 import { prKeyOf } from "./prKey.ts";
+import { inboxRowChanged } from "./inboxRowChange.ts";
 import { prefetchDetailImages } from "./imageproxy.ts";
 import { fetchMirror, pruneMirrors } from "./mirror.ts";
 import { needsMeRank } from "./rank.ts";
@@ -233,8 +234,10 @@ async function refreshPrNow(
     setSafeMergeApproval(repo, number, false);
   }
   dropStaleReviewHandoff(repo, number, detail.state, detail.headRefOid);
-  invalidatePr(repo, number);
-  invalidateInbox();
+  // A refresh that found nothing new reloads no renderer, and a checks-only change reloads the PR page, not the inbox.
+  const inboxChanged = !previous || inboxRowChanged(previous, next);
+  if (inboxChanged || previous.detail_json !== next.detail_json) invalidatePr(repo, number);
+  if (inboxChanged) invalidateInbox();
 
   if (scope !== "review" && (!isBackgroundSource(source) || await backgroundRestAllowed(repo))) {
     // Cache the native run catalog alongside check contexts, including queued runs

@@ -2,6 +2,7 @@ import type { Subprocess } from "bun";
 import { reconnectRendererEventClients } from "./cockpitServer.ts";
 import { getPr, getSetting, listFailedMergeKeys, listPrs, readInboxReplica, replaceInboxReplica, setSetting, type InboxReplica, type PrRow } from "./db.ts";
 import { prefetchDetailImages, setReplicaImageFetcher } from "./imageproxy.ts";
+import { inboxRowChanged } from "./inboxRowChange.ts";
 import { observePrNotifications } from "./notifications.ts";
 import { setLastPollAt, lastPollAt } from "./poller.ts";
 import { invalidateInbox, invalidatePr, publishPollCompleted } from "./rendererInvalidation.ts";
@@ -245,25 +246,28 @@ function dropTunnel(used: Tunnel | null): void {
   tunnel = null;
 }
 
-export function importInboxReplica(tables: InboxReplica): void {
+// Returns whether the inbox changed: the source refreshes some PR every few seconds, mostly finding nothing new.
+export function importInboxReplica(tables: InboxReplica): boolean {
   const previousPrs = new Map<string, PrRow | null>();
   for (const row of tables.prs) {
     if (typeof row.repo === "string" && typeof row.number === "number") {
       previousPrs.set(`${row.repo}\0${row.number}`, getPr(row.repo, row.number));
     }
   }
-  replaceInboxReplica(tables);
+  let inboxChanged = replaceInboxReplica(tables).size > 0;
   for (const row of tables.prs) {
     if (typeof row.repo !== "string" || typeof row.number !== "number") continue;
     const next = getPr(row.repo, row.number);
     if (!next) continue;
     const previous = previousPrs.get(`${row.repo}\0${row.number}`) ?? null;
     observePrNotifications(previous, next);
+    if (previous && inboxRowChanged(previous, next)) inboxChanged = true;
     if (previous?.detail_json !== next.detail_json) {
       prefetchDetailImages(JSON.parse(next.detail_json));
       invalidatePr(row.repo, row.number);
     }
   }
+  return inboxChanged;
 }
 
 async function syncReplica(): Promise<void> {
@@ -290,12 +294,14 @@ async function syncReplica(): Promise<void> {
       if (!response.ok) throw new Error(`replica source returned ${response.status}: ${await response.text()}`);
       const snapshot = parseReplicaSnapshot(await response.json());
       // The source owns merge consent; its flag lands before its rows so a local clear never erases them.
-      if (safeMergeApprovalEnabled() !== snapshot.safeMergeApprovalEnabled) {
-        writeSettings({ safe_merge_approval_enabled: snapshot.safeMergeApprovalEnabled });
-      }
-      importInboxReplica(snapshot.tables);
-      setSetting(FAILED_MERGES_SETTING, JSON.stringify(snapshot.failedMergeKeys));
+      const mergeConsentChanged = safeMergeApprovalEnabled() !== snapshot.safeMergeApprovalEnabled;
+      if (mergeConsentChanged) writeSettings({ safe_merge_approval_enabled: snapshot.safeMergeApprovalEnabled });
+      const failedMerges = JSON.stringify(snapshot.failedMergeKeys);
+      const failedMergesChanged = getSetting(FAILED_MERGES_SETTING) !== failedMerges;
+      const rowsChanged = importInboxReplica(snapshot.tables);
+      if (failedMergesChanged) setSetting(FAILED_MERGES_SETTING, failedMerges);
       setLastPollAt(snapshot.lastPollAt);
+      const inboxChanged = rowsChanged || mergeConsentChanged || failedMergesChanged || state.viewerLogin !== snapshot.viewerLogin;
       state = {
         host: replicaSshHost(),
         connected: true,
@@ -305,7 +311,7 @@ async function syncReplica(): Promise<void> {
         revision: snapshot.revision,
       };
       logSyncRecovery();
-      invalidateInbox();
+      if (inboxChanged) invalidateInbox();
       if (snapshot.lastPollAt) publishPollCompleted(snapshot.lastPollAt);
     } catch (error) {
       dropTunnel(used);

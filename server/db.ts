@@ -2506,7 +2506,10 @@ function replicaBinding(value: unknown): SQLQueryBindings {
   throw new Error(`Unsupported replica value: ${typeof value}`);
 }
 
-const replaceInboxReplicaTxn = db.transaction((snapshot: InboxReplica) => {
+// Returns the tables whose rows changed. A prs row counts only when it arrived or left: callers compare the rows of
+// PRs that stayed, since a refresh rewrites fetched_at on every snapshot.
+const replaceInboxReplicaTxn = db.transaction((snapshot: InboxReplica): Set<(typeof REPLICA_TABLES)[number]> => {
+  const changed = new Set<(typeof REPLICA_TABLES)[number]>();
   // Inbox membership is authoritative, but removing/replacing a tracked row must
   // not discard the newest detail already observed by this replica.
   preservePrDetails("1", []);
@@ -2532,13 +2535,18 @@ const replaceInboxReplicaTxn = db.transaction((snapshot: InboxReplica) => {
       const values = columns.map((column) => replicaBinding(next[column] ?? null));
       if (previous && columns.every((column, index) => previous[column] === values[index])) continue;
       upsert.run(...values);
+      if (table !== "prs" || !previous) changed.add(table);
     }
-    for (const row of current.values()) remove.run(...keys.map((key) => replicaBinding(row[key])));
+    for (const row of current.values()) {
+      remove.run(...keys.map((key) => replicaBinding(row[key])));
+      changed.add(table);
+    }
   }
   // An older source's index lacks the column even though its tracked details, now in prs, carry the time.
   db.exec(BACKFILL_PR_INDEX_CREATED_AT_SQL);
+  return changed;
 });
 
-export function replaceInboxReplica(snapshot: InboxReplica): void {
-  replaceInboxReplicaTxn(snapshot);
+export function replaceInboxReplica(snapshot: InboxReplica): Set<(typeof REPLICA_TABLES)[number]> {
+  return replaceInboxReplicaTxn(snapshot);
 }
