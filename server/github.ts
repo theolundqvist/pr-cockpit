@@ -2789,6 +2789,13 @@ type RestPullRequest = {
 
 type RestPullRequestFile = { filename: string; additions: number; deletions: number };
 
+function restMergeState(pullRequest: Pick<RestPullRequest, "mergeable" | "mergeable_state">): Pick<RawPrDetail, "mergeable" | "mergeStateStatus"> {
+  return {
+    mergeable: pullRequest.mergeable === null ? "UNKNOWN" : pullRequest.mergeable ? "MERGEABLE" : "CONFLICTING",
+    mergeStateStatus: pullRequest.mergeable_state.toUpperCase(),
+  };
+}
+
 export function mapRestPrDetailBase(pullRequest: RestPullRequest, files: RestPullRequestFile[]): PrDetailBase {
   return {
     id: pullRequest.node_id,
@@ -2819,8 +2826,7 @@ export function mapRestPrDetailBase(pullRequest: RestPullRequest, files: RestPul
         deletions: file.deletions,
       })),
     },
-    mergeable: pullRequest.mergeable === null ? "UNKNOWN" : pullRequest.mergeable ? "MERGEABLE" : "CONFLICTING",
-    mergeStateStatus: pullRequest.mergeable_state.toUpperCase(),
+    ...restMergeState(pullRequest),
     autoMergeRequest: pullRequest.auto_merge
       ? {
           mergeMethod: pullRequest.auto_merge.merge_method.toUpperCase(),
@@ -3652,9 +3658,10 @@ async function fetchRestPrDetail(
   };
 }
 
-// A check event over REST rereads only the head's checks. The pull request and repository objects
-// embed repository timestamps that move with every push, so in a busy repository the full detail
-// is never a 304; required markers carry over from the previous read, and a push refreshes all.
+// A check event over REST rereads only the head's checks and the merge state they decide. The pull
+// request and repository objects embed repository timestamps that move with every push, so in a busy
+// repository the full detail is never a 304; required markers carry over from the previous read, and a
+// push refreshes all.
 async function fetchRestPrChecks(repo: string, current: PrDetail): Promise<PrDetail> {
   const head = current.headRefOid;
   const required = new Set<string>();
@@ -3662,9 +3669,14 @@ async function fetchRestPrChecks(repo: string, current: PrDetail): Promise<PrDet
     if (!check.isRequired) continue;
     required.add(check.__typename === "CheckRun" ? check.name : check.context);
   }
-  const { contexts, rollup } = restChecksRollup(await fetchRestChecks(repo, head), required);
+  const [checks, pullRequest] = await Promise.all([
+    fetchRestChecks(repo, head),
+    restJson<RestPullRequest>(`/repos/${repo}/pulls/${current.number}`, repo),
+  ]);
+  const { contexts, rollup } = restChecksRollup(checks, required);
   return {
     ...current,
+    ...restMergeState(pullRequest),
     lastCommit: {
       nodes: [{
         commit: {

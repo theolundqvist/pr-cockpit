@@ -462,7 +462,7 @@ test("a REST inbox search reads every page, so open PRs past the first hundred s
   }
 });
 
-test("a checks refresh over REST reads only the head's checks and keeps the rest of the detail", async () => {
+test("a checks refresh over REST reads the head's checks and the merge state they decide, keeping the rest of the detail", async () => {
   const dataDir = mkdtempSync(join(tmpdir(), "pr-cockpit-rest-checks-scope-"));
   try {
     const script = `
@@ -491,11 +491,12 @@ test("a checks refresh over REST reads only the head's checks and keeps the rest
         ] }, { headers });
         if (url.pathname.endsWith("/status")) return Response.json({ statuses: [] }, { headers });
         if (url.pathname === "/repos/acme/app/actions/runs") return Response.json({ workflow_runs: [] }, { headers });
+        if (url.pathname === "/repos/acme/app/pulls/7") return Response.json({ mergeable: true, mergeable_state: "clean" }, { headers });
         return Response.json({ message: "Not Found" }, { status: 404, headers });
       };
       const commit = (oid, state) => ({ commit: { oid, abbreviatedOid: oid.slice(0, 7), messageHeadline: "m", committedDate: "", statusCheckRollup: { state }, author: { name: "A", user: null }, parents: { nodes: [] } } });
       const current = {
-        title: "Kept", state: "OPEN", isDraft: false, mergeable: "MERGEABLE", mergeStateStatus: "CLEAN", headRefOid: head,
+        number: 7, title: "Kept", state: "OPEN", isDraft: false, mergeable: "MERGEABLE", mergeStateStatus: "BLOCKED", headRefOid: head,
         reviewThreads: { nodes: [{ id: "PRRT_1" }] },
         lastCommit: { nodes: [{ commit: { statusCheckRollup: { state: "SUCCESS", contexts: { pageInfo: { hasNextPage: false, endCursor: null }, nodes: [
           { __typename: "CheckRun", name: "build", status: "COMPLETED", conclusion: "SUCCESS", isRequired: true },
@@ -510,6 +511,7 @@ test("a checks refresh over REST reads only the head's checks and keeps the rest
         checks: rollup.contexts.nodes.map((check) => [check.name, check.isRequired]),
         commits: detail.commitList.nodes.map((node) => node.commit.statusCheckRollup.state),
         kept: [detail.title, detail.reviewThreads.nodes[0].id],
+        merge: [detail.mergeable, detail.mergeStateStatus],
       }));
     `;
     const child = Bun.spawn([Bun.which("bun") ?? "bun", "-e", script], {
@@ -524,11 +526,12 @@ test("a checks refresh over REST reads only the head's checks and keeps the rest
     ]);
     expect(exitCode, stderr).toBe(0);
     expect(JSON.parse(stdout)).toEqual({
-      paths: ["/repos/acme/app/actions/runs", `/repos/acme/app/commits/${"a".repeat(40)}/check-runs`, `/repos/acme/app/commits/${"a".repeat(40)}/status`],
+      paths: ["/repos/acme/app/actions/runs", `/repos/acme/app/commits/${"a".repeat(40)}/check-runs`, `/repos/acme/app/commits/${"a".repeat(40)}/status`, "/repos/acme/app/pulls/7"],
       rollup: "FAILURE",
       checks: [["build", true], ["lint", false]],
       commits: ["SUCCESS", "FAILURE"],
       kept: ["Kept", "PRRT_1"],
+      merge: ["MERGEABLE", "CLEAN"],
     });
   } finally {
     rmSync(dataDir, { recursive: true, force: true });
