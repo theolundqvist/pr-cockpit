@@ -184,3 +184,9 @@ test("states mode: drops never fake a handoff, a merging mark, auto-merge, or a 
   expect(planGroupDrop({ ...stateDrop, from: "open:title:fix/send", to: "merging", approvalEnabled: false })).toBeNull();
   expect(planGroupDrop({ ...stateDrop, from: "open:title:fix/send", to: "open:other" })).toBeNull();
 });
+
+test("the temporary subgroup variant survives only in the states layout", () => {
+  expect(normalizePrGrouping({ mode: "states", variant: "b" }).variant).toBe("b");
+  expect(normalizePrGrouping({ mode: "states", variant: "z" })).not.toHaveProperty("variant");
+  expect(normalizePrGrouping({ mode: "status", variant: "b" })).not.toHaveProperty("variant");
+});

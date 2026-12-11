@@ -88,6 +88,19 @@
   let cookingActive = $derived(prefs.cookingSectionEnabled && view === "open");
   // The opt-in Merging / Ready / Open layout: Kitchen, failed merges, and pins show on the row there.
   let statesLayout = $derived(prefs.prGrouping.mode === "states" && view === "open");
+  // Temporary subgroup-header mockups (A tree rails, B kind-coloured bands, C cards); null keeps the layout as is.
+  let subgroupVariant = $derived(statesLayout && prefs.prGrouping.variant && prefs.prGrouping.variant !== "current" ? prefs.prGrouping.variant : null);
+  const titleKind = (id) => id.split(":")[2]?.split("/")[0] ?? null;
+  const labelHead = (label) => label.includes("(") ? label.slice(0, label.indexOf("(")) : label.split("/")[0];
+
+  async function chooseSubgroupVariant(variant) {
+    try {
+      const settings = await saveSettings({ pr_grouping: { ...prefs.prGrouping, variant } });
+      prefs.prGrouping = normalizePrGrouping(settings.pr_grouping);
+    } catch (error) {
+      showFlash(`Couldn't change subgroup style: ${error instanceof Error ? error.message : String(error)}`);
+    }
+  }
   // Collapsing hides a section's rows and every nested subsection; the cursor stays on its row when
   // that row remains listed, else moves to the nearest row after it.
   function toggleGroup(id) {
@@ -853,6 +866,7 @@
     reveal: (id) => dropPlan(dragKey, id) !== null,
   }) : baseGroups);
   let sectionOf = $derived(sectionIds(groups));
+  let groupLabels = $derived(new Map(groups.map((group) => [group.id, group.label])));
 
   let openOrdered = $derived(groups.filter((g) => !groupCollapsed(g) && !groupUnderCollapsed(g)).flatMap((g) => g.items.filter((i) => i.pr).map((i) => i.pr)));
 
@@ -1562,6 +1576,17 @@
           <button class="view-tab" role="tab" data-event="whiteboard-view" aria-selected={view === "whiteboard"} class:active={view === "whiteboard"} onclick={() => showView("whiteboard")}>Whiteboard</button>
         {/if}
       </div>
+      {#if statesLayout && prefs.prGrouping.variant}
+        <label class="subgroup-variant">
+          <span>Subgroups</span>
+          <select class="time-select" aria-label="Subgroup style mockup" data-event="inbox.subgroup-variant" value={prefs.prGrouping.variant} onchange={(event) => chooseSubgroupVariant(event.currentTarget.value)}>
+            <option value="current">Current</option>
+            <option value="a">A · tree rails</option>
+            <option value="b">B · kind bands</option>
+            <option value="c">C · cards</option>
+          </select>
+        </label>
+      {/if}
       {#if view !== "whiteboard" && view !== "agents"}
       <button class="view-options-toggle" bind:this={viewOptionsButton} aria-expanded={viewOptionsOpen} aria-controls="queue-view-options" title="Filters and view options" onclick={toggleViewOptions}>
         <svg width="14" height="14" viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.5" aria-hidden="true"><path d="M3 5h14M5 10h10M8 15h4" /></svg>
@@ -1865,7 +1890,7 @@
     {/snippet}
 
     <div class="inbox-layout">
-      <div class="queue-list" bind:this={queueList}>
+      <div class="queue-list" class:subgroups-a={subgroupVariant === "a"} class:subgroups-b={subgroupVariant === "b"} class:subgroups-c={subgroupVariant === "c"} bind:this={queueList}>
         {#if view === "all"}
           {#if allPrsError}
             <div class="empty" role="alert">
@@ -1927,7 +1952,7 @@
             {@const collapsed = groupCollapsed(group)}
             {@const bodyId = group.id === "cooking" ? "cooking-prs" : `group-prs-${group.id}`}
             {#if !groupUnderCollapsed(group)}
-              <section class="queue-group" class:subgroup={group.depth > 0} class:state-section={statesLayout && group.depth === 0} data-state={statesLayout && group.depth === 0 ? group.id : undefined} class:collapsed style:--depth={group.depth}>
+              <section class="queue-group" class:subgroup={group.depth > 0} class:state-section={statesLayout && group.depth === 0} data-state={statesLayout && group.depth === 0 ? group.id : undefined} data-kind={subgroupVariant && group.depth > 0 ? titleKind(group.id) : undefined} data-nested={subgroupVariant && group.depth > 1 ? "" : undefined} class:collapsed style:--depth={group.depth}>
                 <div
                   class="group-label"
                   class:drop-active={dropHint?.key === "header:" + group.id}
@@ -1946,7 +1971,14 @@
                   {:else}
                     <button class="group-toggle" type="button" aria-expanded={!collapsed} aria-controls={collapsed ? undefined : bodyId} title={group.title} data-event="inbox.group-collapse" onclick={() => toggleGroup(group.id)}>
                       <span class="group-chevron" aria-hidden="true"></span>
-                      <span>{group.label}</span>
+                      {#if subgroupVariant && group.depth > 0}
+                        <span class="group-name">
+                          {#if subgroupVariant === "c"}{#each group.ancestors.slice(1) as ancestorId (ancestorId)}<span class="group-crumb">{groupLabels.get(ancestorId)} ›</span>{/each}{/if}
+                          {#if group.depth === 1}<span class="group-kind">{labelHead(group.label)}</span><span>{group.label.slice(labelHead(group.label).length)}</span>{:else}<span>{group.label}</span>{/if}
+                        </span>
+                      {:else}
+                        <span>{group.label}</span>
+                      {/if}
                     </button>
                   {/if}
                   {#if dropHint?.plan && dropHint.target === group.id}<span class="drop-preview">{describeDrop(dropHint.plan)}</span>{/if}
@@ -3273,5 +3305,129 @@
     color: var(--bg);
     font-size: 12px;
     font-weight: 700;
+  }
+  /* Temporary subgroup-header mockups for the states layout (pr_grouping.variant); see subgroupVariant. */
+  .subgroup-variant { display: flex; align-items: center; gap: 6px; margin-left: auto; margin-right: 8px; color: var(--text-faint); font-size: 11.5px; }
+  .group-name { display: inline-flex; align-items: baseline; gap: 0; min-width: 0; }
+  .queue-list .subgroup[data-kind] { --kind: var(--text-dim); }
+  .queue-list .subgroup[data-kind="fix"] { --kind: var(--native-red); }
+  .queue-list .subgroup[data-kind="feat"] { --kind: var(--native-green); }
+  .queue-list .subgroup[data-kind="workstream"] { --kind: var(--native-blue); }
+  .queue-list .subgroup[data-kind="prototype"] { --kind: var(--native-purple); }
+  .queue-list .subgroup[data-kind="perf"], .queue-list .subgroup[data-kind="ops"] { --kind: var(--native-orange); }
+  .queue-list .subgroup[data-kind="docs"], .queue-list .subgroup[data-kind="ci"] { --kind: var(--native-yellow); }
+  .queue-list .subgroup[data-kind="chore"], .queue-list .subgroup[data-kind="refactor"] { --kind: var(--native-gray); }
+
+  /* A: an indented tree. Every enclosing level draws its own rail down the whole group, so depth reads as
+     the number of rails, and the label is a bold monospace prefix with an inline count pill. */
+  .subgroups-a .subgroup {
+    --rail: 18px;
+    margin: 0;
+    padding-left: calc(var(--depth) * var(--rail));
+    background-image: repeating-linear-gradient(to right, color-mix(in srgb, var(--text-faint) 55%, transparent) 0 2px, transparent 2px var(--rail));
+    background-size: calc(var(--depth) * var(--rail)) 100%;
+    background-position: 6px 0;
+    background-repeat: no-repeat;
+    position: relative;
+  }
+  /* The group's own rail is the bright one; the fainter ones belong to its ancestors. */
+  .subgroups-a .subgroup::before {
+    content: "";
+    position: absolute;
+    top: 8px;
+    bottom: 0;
+    left: calc((var(--depth) - 1) * var(--rail) + 6px);
+    width: 2px;
+    border-radius: 1px;
+    background: var(--text-dim);
+  }
+  .subgroups-a .subgroup > .group-label {
+    justify-content: flex-start;
+    gap: 8px;
+    min-height: 34px;
+    padding-top: 6px;
+    border-bottom: 1px solid var(--border-soft);
+    color: var(--text);
+    font-family: var(--mono, ui-monospace, monospace);
+    font-size: 12.5px;
+    font-weight: 700;
+  }
+  .subgroups-a .subgroup > .group-label .group-toggle { margin-left: 0; }
+  .subgroups-a .subgroup > .group-label { position: relative; }
+  .subgroups-a .subgroup > .group-label::before {
+    content: "";
+    position: absolute;
+    left: -12px;
+    top: calc(50% + 3px);
+    width: 10px;
+    height: 2px;
+    border-radius: 1px;
+    background: var(--text-dim);
+  }
+  .subgroups-a .subgroup > .group-label .group-count {
+    display: inline-grid;
+    min-width: 20px;
+    height: 18px;
+    padding: 0 6px;
+    place-items: center;
+    border-radius: 999px;
+    background: var(--surface-hover);
+    color: var(--text-dim);
+    font-size: 11px;
+    font-weight: 600;
+  }
+
+  /* B: a light band per group, tinted by the title kind (fix, feat, workstream, prototype, ...); the kind
+     word is coloured and a matching edge runs down the group's rows. */
+  .subgroups-b .subgroup { margin-top: 8px; margin-left: calc((var(--depth) - 1) * 20px); }
+  .subgroups-b .subgroup > .group-label {
+    min-height: 32px;
+    padding: 0 12px;
+    border-left: 3px solid var(--kind);
+    border-bottom: 1px solid color-mix(in srgb, var(--kind) 28%, transparent);
+    border-radius: var(--radius-sm) var(--radius-sm) 0 0;
+    background: color-mix(in srgb, var(--kind) 10%, transparent);
+    color: var(--text);
+    font-size: 12.5px;
+    font-weight: 600;
+  }
+  .subgroups-b .subgroup[data-nested] > .group-label { background: color-mix(in srgb, var(--kind) 5%, transparent); font-weight: 500; }
+  .subgroups-b .subgroup > .group-label .group-toggle { margin-left: 0; }
+  .subgroups-b .group-kind { color: var(--kind); font-weight: 700; }
+  .subgroups-b .subgroup > .group-body { border-left: 3px solid color-mix(in srgb, var(--kind) 35%, transparent); }
+
+  /* C: each group is a card holding its rows, with a header bar naming the full path, enclosing
+     groups muted, so a nested card says where it sits. */
+  .subgroups-c .subgroup {
+    margin-top: 10px;
+    margin-left: calc((var(--depth) - 1) * 24px);
+    overflow: hidden;
+    border: 1px solid var(--border);
+    border-radius: var(--radius-md, 8px);
+    background: var(--panel);
+    box-shadow: var(--shadow-xs);
+  }
+  .subgroups-c .subgroup > .group-label {
+    min-height: 34px;
+    padding: 0 12px;
+    border-bottom: 1px solid var(--border);
+    background: var(--surface);
+    color: var(--text);
+    font-size: 12.5px;
+    font-weight: 600;
+  }
+  .subgroups-c .subgroup > .group-label .group-toggle { margin-left: 0; }
+  .subgroups-c .group-crumb { margin-right: 5px; color: var(--text-faint); font-weight: 400; }
+  .subgroups-c .group-kind { font-weight: 700; }
+  .subgroups-c .subgroup > .group-label .group-count {
+    display: inline-grid;
+    min-width: 20px;
+    height: 18px;
+    padding: 0 6px;
+    place-items: center;
+    border-radius: 999px;
+    background: var(--panel);
+    color: var(--text-dim);
+    font-size: 11px;
   }
 </style>

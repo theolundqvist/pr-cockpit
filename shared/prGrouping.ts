@@ -1,6 +1,10 @@
 // `states` is the opt-in layout: Merging, Ready, and Open at the top, title prefixes nested inside each.
 export type GroupingMode = "status" | "manual" | "feature" | "type" | "states";
-export type PrGrouping = { mode: GroupingMode; groups: { id: string; name: string }[] };
+// `variant` is a temporary mockup switch for the states layout's subgroup headers; only a profile that stores
+// one sees the switch, and absent it the layout is unchanged.
+export const SUBGROUP_VARIANTS = ["current", "a", "b", "c"] as const;
+export type SubgroupVariant = (typeof SUBGROUP_VARIANTS)[number];
+export type PrGrouping = { mode: GroupingMode; groups: { id: string; name: string }[]; variant?: SubgroupVariant };
 
 export function normalizePrGrouping(value: unknown): PrGrouping {
   const raw = value as Partial<PrGrouping> | null;
@@ -17,7 +21,8 @@ export function normalizePrGrouping(value: unknown): PrGrouping {
     { id: "billing", name: "Billing" },
     { id: "inbox", name: "Inbox" },
   ];
-  return { mode, groups };
+  const variant = SUBGROUP_VARIANTS.find((name) => name === raw?.variant);
+  return variant && mode === "states" ? { mode, groups, variant } : { mode, groups };
 }
 
 export const PR_TYPES = ["feat", "fix", "refactor", "perf", "docs", "test", "build", "ci", "chore", "style", "revert"];
