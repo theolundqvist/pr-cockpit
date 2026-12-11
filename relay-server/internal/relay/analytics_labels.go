@@ -18,6 +18,7 @@ var analyticsStepLabels = map[string]string{
 	"pr-opened":        "Opened a PR",
 	"merge-approval":   "Approved for safe merge",
 	"mark-ready":       "Marked ready",
+	"mark-merging":     "Marked merging",
 	"visit":            "Site visit",
 	"saw-install":      "Saw install command",
 	"copy-install":     "Copied install command",

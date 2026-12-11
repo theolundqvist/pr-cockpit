@@ -69,7 +69,7 @@ test("every retitled drop lands in the group it was dropped on", () => {
   }
 });
 
-const base = { title: "fix(send): Retry", mode: "title" as const, approved: false, autoMerge: false, approvalEnabled: true };
+const base = { title: "fix(send): Retry", mode: "title" as const, approved: false, mergingHeld: false, approvalEnabled: true };
 
 test("entering Merging approves, leaving it revokes, and a different group also retitles", () => {
   expect(planGroupDrop({ ...base, from: "open:title:fix/send", to: "merging" })).toEqual({ approve: true });
@@ -82,7 +82,7 @@ test("entering Merging approves, leaving it revokes, and a different group also 
 test("drops never fake a handoff, auto-merge, or a disabled approval", () => {
   expect(planGroupDrop({ ...base, from: "open:title:fix/send", to: "ready:title:fix/send" })).toBeNull();
   expect(planGroupDrop({ ...base, from: "ready:title:fix/send", to: "open:title:fix/send" })).toBeNull();
-  expect(planGroupDrop({ ...base, from: "merging:title:fix/send", to: "open:title:fix/send", autoMerge: true, approved: true })).toBeNull();
+  expect(planGroupDrop({ ...base, from: "merging:title:fix/send", to: "open:title:fix/send", mergingHeld: true, approved: true })).toBeNull();
   expect(planGroupDrop({ ...base, from: "open:title:fix/send", to: "merging", approvalEnabled: false })).toBeNull();
   expect(planGroupDrop({ ...base, from: "open:title:fix/send", to: "open:other" })).toBeNull();
   expect(planGroupDrop({ ...base, from: "open:title:fix/send", to: "open:title:fix/send" })).toBeNull();

@@ -18,7 +18,7 @@
   import { isRecordingShortcut } from "./shortcutCapture.js";
   import { lastViewed } from "./lastViewed.svelte.js";
   import { tick, untrack } from "svelte";
-  import { fetchInbox, fetchRecentClosed, fetchAllPrs, fetchPrDetails, setArchived, saveSettings, reorderPr, setMergeApproval, clearReviewHandoff, enqueueMutation, fetchMutations, retryMutation, discardMutation, fetchSettings, fetchRelayStatus, fetchRelayCoverage, autofixAgent, customAgent } from "./api.js";
+  import { fetchInbox, fetchRecentClosed, fetchAllPrs, fetchPrDetails, setArchived, saveSettings, reorderPr, setMergeApproval, clearReviewHandoff, clearMergingMark, enqueueMutation, fetchMutations, retryMutation, discardMutation, fetchSettings, fetchRelayStatus, fetchRelayCoverage, autofixAgent, customAgent } from "./api.js";
   import { cacheDetail, cachedHeadSha, cachedView, cacheView } from "./detailCache.js";
   import { preloadPr } from "./preload.js";
   import { filterPrs, countMatches, wantsHistory, queryDecidesDrafts } from "./prFilter.js";
@@ -257,6 +257,7 @@
       rename: prefs.groupDragEnabled ? startRename : null,
       pin: togglePinned,
       clearReady,
+      clearMerging,
       approve: (target) => applyGroupMove(target, { approve: !isApproved(target) }),
       archive: archiveFromMenu,
       setAside: putAside,
@@ -272,6 +273,16 @@
       showFlash(`Cleared marked ready on #${pr.number}.`);
     } catch (error) {
       showFlash(`Couldn't clear marked ready on #${pr.number}: ${error instanceof Error ? error.message : String(error)}`);
+    }
+    await loadInbox();
+  }
+
+  async function clearMerging(pr) {
+    try {
+      await clearMergingMark(pr.repo, pr.number);
+      showFlash(`Cleared the merging mark on #${pr.number}.`);
+    } catch (error) {
+      showFlash(`Couldn't clear the merging mark on #${pr.number}: ${error instanceof Error ? error.message : String(error)}`);
     }
     await loadInbox();
   }
@@ -802,8 +813,14 @@
     safeMergeApproval: prefs.safeMergeApprovalEnabled,
   });
 
+  // A PR's section as listed: a lone PR may sit in its parent group, so membership comes from the sections,
+  // not the PR's own category. `groupId` reads the layout without drag reveals, which depend on it.
+  const sectionIds = (list) => new Map(list.flatMap((group) => group.items.flatMap((item) => item.pr ? [[prKey(item.pr), group.id]] : [])));
   function groupId(pr) {
-    return inboxGroupId(pr, groupOptions);
+    return baseSectionOf.get(prKey(pr)) ?? inboxGroupId(pr, groupOptions);
+  }
+  function listedGroupId(pr) {
+    return sectionOf.get(prKey(pr)) ?? groupId(pr);
   }
 
   function moveToGroup(pr, value, select) {
@@ -816,11 +833,14 @@
 
   // An active drag also shows the empty sections it could land in; title groups offer only paths that
   // already exist, plus Other.
-  let groups = $derived(inboxGroups(filteredPrs, {
+  let baseGroups = $derived(inboxGroups(filteredPrs, { ...groupOptions, listOrder }));
+  let baseSectionOf = $derived(sectionIds(baseGroups));
+  let groups = $derived(revealKey !== null && revealKey === dragKey ? inboxGroups(filteredPrs, {
     ...groupOptions,
     listOrder,
-    reveal: (id) => revealKey !== null && revealKey === dragKey && dropPlan(dragKey, id) !== null,
-  }));
+    reveal: (id) => dropPlan(dragKey, id) !== null,
+  }) : baseGroups);
+  let sectionOf = $derived(sectionIds(groups));
 
   let openOrdered = $derived(groups.filter((g) => !groupCollapsed(g) && !groupUnderCollapsed(g)).flatMap((g) => g.items.filter((i) => i.pr).map((i) => i.pr)));
 
@@ -1047,7 +1067,7 @@
       title: pr.title,
       mode: prefs.prGrouping.mode,
       approved: isApproved(pr),
-      autoMerge: pr.autoMergeEnabled === true,
+      mergingHeld: pr.autoMergeEnabled === true || pr.markedMerging === true,
       approvalEnabled: prefs.safeMergeApprovalEnabled,
     });
     if (!plan || (plan.approve && !isOpenPr(pr)) || (plan.title && retitles[key])) return null;
@@ -1082,7 +1102,7 @@
 
   function onDragOverRow(e, pr) {
     if (!dragKey || prKey(pr) === dragKey) return;
-    const target = groupId(pr);
+    const target = listedGroupId(pr);
     const plan = target === dragGroupId ? null : dropPlan(dragKey, target);
     if (target !== dragGroupId && prefs.groupDragEnabled && !plan) return;
     e.preventDefault();
@@ -1117,7 +1137,7 @@
     if (!draggedKey) return;
     const r = e.currentTarget.getBoundingClientRect();
     const before = e.clientY - r.top < r.height / 2;
-    const group = groups.find((g) => g.id === groupId(overPr));
+    const group = groups.find((g) => g.id === listedGroupId(overPr));
     if (!group) return;
     const dragged = group.units.find((p) => prKey(p) === draggedKey);
     const overUnit = topUnit(overPr);
@@ -1884,7 +1904,7 @@
             {@const collapsed = groupCollapsed(group)}
             {@const bodyId = `group-prs-${group.id}`}
             {#if !groupUnderCollapsed(group)}
-              <section class="queue-group" class:subgroup={group.depth > 0} class:collapsed style:--depth={group.depth}>
+              <section class="queue-group" class:subgroup={group.depth > 0} class:state-section={group.depth === 0} data-state={group.depth === 0 ? group.id : undefined} class:collapsed style:--depth={group.depth}>
                 <div
                   class="group-label"
                   class:drop-active={dropHint?.key === "header:" + group.id}
@@ -3185,4 +3205,34 @@
   .page.agents-page { padding-bottom: 20px; overflow: hidden; }
   .agents-page .inbox { height: 100%; padding-bottom: 0; display: flex; flex-direction: column; }
   .agents-page .head, .agents-page .queue-toolbar { flex-shrink: 0; }
+  /* Merging, Ready, and Open are the list's states, not title groups: a heavy header in the state's colour,
+     with a pill count, so the three are unmistakable in either theme. */
+  .state-section { --state: var(--text-dim); --state-bg: var(--surface); margin-top: 18px; }
+  .state-section:first-child { margin-top: 0; }
+  .state-section[data-state="merging"] { --state: var(--merged); --state-bg: var(--merged-bg); }
+  .state-section[data-state="ready"] { --state: var(--ready); --state-bg: var(--ready-bg); }
+  .state-section > .group-label {
+    min-height: 40px;
+    padding: 0 12px;
+    border-bottom: 2px solid var(--state);
+    border-radius: var(--radius-sm) var(--radius-sm) 0 0;
+    background: var(--state-bg);
+    color: var(--text);
+    font-size: 15px;
+    font-weight: 700;
+    letter-spacing: 0.01em;
+  }
+  .state-section > .group-label .group-toggle { margin-left: 0; }
+  .state-section > .group-label .group-count {
+    display: inline-grid;
+    min-width: 26px;
+    height: 22px;
+    padding: 0 8px;
+    place-items: center;
+    border-radius: 999px;
+    background: var(--state);
+    color: var(--bg);
+    font-size: 12px;
+    font-weight: 700;
+  }
 </style>

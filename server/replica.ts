@@ -102,6 +102,8 @@ function parseReplicaSnapshot(value: unknown): ReplicaSnapshot {
   // Sources predating review handoffs omit the table; none of their PRs is marked.
   const reviewHandoffs = "pr_review_handoffs" in tables ? tables.pr_review_handoffs : [];
   if (!isReplicaRows(reviewHandoffs)) throw new Error("Replica source returned invalid review handoffs");
+  const mergingMarks = "pr_merging_marks" in tables ? tables.pr_merging_marks : [];
+  if (!isReplicaRows(mergingMarks)) throw new Error("Replica source returned invalid merging marks");
   return {
     revision: value.revision,
     lastPollAt: value.lastPollAt,
@@ -115,6 +117,7 @@ function parseReplicaSnapshot(value: unknown): ReplicaSnapshot {
       pr_rank: tables.pr_rank,
       pr_merge_approvals: mergeApprovals,
       pr_review_handoffs: reviewHandoffs,
+      pr_merging_marks: mergingMarks,
       repo_users: tables.repo_users,
       fixer_agents: tables.fixer_agents,
     },

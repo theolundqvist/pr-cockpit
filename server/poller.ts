@@ -10,6 +10,7 @@ import {
   setAutoMergeArmed,
   setSafeMergeApproval,
   dropStaleReviewHandoff,
+  setMergingMark,
   upsertPr,
   upsertPrIndex,
   type PrRow,
@@ -232,6 +233,7 @@ async function refreshPrNow(
   if (detail.state === "MERGED" || detail.state === "CLOSED") {
     setAutoMergeArmed(repo, number, false);
     setSafeMergeApproval(repo, number, false);
+    setMergingMark(repo, number, false);
   }
   dropStaleReviewHandoff(repo, number, detail.state, detail.headRefOid);
   // A refresh that found nothing new reloads no renderer, and a checks-only change reloads the PR page, not the inbox.

@@ -86,15 +86,15 @@ function splitSectionId(id: string): { state: string; category: string | null } 
 
 // A drop between inbox sections changes only what the destination stands for: entering Merging grants
 // safe-merge approval and leaving it revokes one, while a different group retitles the PR or reassigns
-// it. Marked ready is an agent's handoff and auto-merge lives on GitHub, so a drag never enters or
-// leaves either.
+// it. Marked ready and the merging mark are an agent's, and auto-merge lives on GitHub, so a drag never
+// enters Ready or leaves a Merging they hold (`mergingHeld`).
 export function planGroupDrop(input: {
   from: string;
   to: string;
   title: string;
   mode: GroupingMode;
   approved: boolean;
-  autoMerge: boolean;
+  mergingHeld: boolean;
   approvalEnabled: boolean;
 }): GroupDropPlan | null {
   if (input.from === input.to) return null;
@@ -107,7 +107,7 @@ export function planGroupDrop(input: {
       if (!input.approvalEnabled || input.approved) return null;
       plan.approve = true;
     } else {
-      if (!input.approved || input.autoMerge) return null;
+      if (!input.approved || input.mergingHeld) return null;
       plan.approve = false;
     }
   }

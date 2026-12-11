@@ -98,8 +98,9 @@ const NESTED_TITLES = [
   "feat(billing): Add workspace invoices",
 ];
 
-// Title prefixes nest under Open by type, then each `/` scope segment; `collapsed` also folds
-// feat › outlook › send and then all of feat › outlook from their headers and checks that the counts,
+// Title prefixes nest under Open by type, then each `/` scope segment, with lone PRs below the top level
+// listed in their parent group; `collapsed` also folds feat › outlook › send and then all of
+// feat › outlook from their headers and checks that the counts,
 // rows, keyboard cursor, and persistence follow.
 export function nestedGroupingScenarios() {
   return ["nested", "collapsed"].map((mode) => ({
@@ -153,8 +154,8 @@ export function nestedGroupingScenarios() {
         node.querySelectorAll("a.row").length,
       ].join(":")));
       const expected = mode === "nested"
-        ? ["Open 6:0:0", "feat 4:1:0", "billing 1:2:1", "outlook 3:2:1", "send 2:3:1", "queue 1:4:1", "fix 2:1:0", "outlook 1:2:0", "send 1:3:1", "outlook-calendar 1:2:1"]
-        : ["Open 6:0:0", "feat 4:1:0", "billing 1:2:1", "outlook 3:2:0", "fix 2:1:0", "outlook 1:2:0", "send 1:3:1", "outlook-calendar 1:2:1"];
+        ? ["Open 6:0:0", "feat 4:1:1", "outlook 3:2:1", "send 2:3:2", "fix 2:1:2"]
+        : ["Open 6:0:0", "feat 4:1:1", "outlook 3:2:0", "fix 2:1:2"];
       if (sections.join("|") !== expected.join("|")) throw new Error(`Unexpected nested sections: ${sections.join("|")}`);
       const overflow = await page.evaluate(() => document.documentElement.scrollWidth > innerWidth);
       if (overflow) throw new Error("Nested groups overflow the viewport");

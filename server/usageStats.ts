@@ -36,6 +36,7 @@ const AGENT_ROUTE_SEGMENTS: Record<string, true> = {
   "actions-lease": true,
   mutations: true,
   "review-handoff": true,
+  merging: true,
   threads: true,
 };
 

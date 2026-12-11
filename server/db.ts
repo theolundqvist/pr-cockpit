@@ -206,6 +206,14 @@ CREATE TABLE IF NOT EXISTS pr_review_handoffs (
   PRIMARY KEY (repo, number)
 );
 
+-- An agent's note that Theo approved the PR and it is headed for merge; see setMergingMark.
+CREATE TABLE IF NOT EXISTS pr_merging_marks (
+  repo TEXT NOT NULL,
+  number INTEGER NOT NULL,
+  marked_at TEXT NOT NULL,
+  PRIMARY KEY (repo, number)
+);
+
 CREATE TABLE IF NOT EXISTS pr_detail_cache (
   repo TEXT NOT NULL,
   number INTEGER NOT NULL,
@@ -1870,6 +1878,7 @@ const evictReposNotInTxn = db.transaction((repos: string[]) => {
   db.prepare(`DELETE FROM pr_rank WHERE ${whereSql}`).run(...repos);
   db.prepare(`DELETE FROM pr_merge_approvals WHERE ${whereSql}`).run(...repos);
   db.prepare(`DELETE FROM pr_review_handoffs WHERE ${whereSql}`).run(...repos);
+  db.prepare(`DELETE FROM pr_merging_marks WHERE ${whereSql}`).run(...repos);
   db.prepare(`DELETE FROM prs WHERE ${whereSql}`).run(...repos);
 });
 
@@ -1895,6 +1904,7 @@ const evictStalePrsTxn = db.transaction((repo: string, keepNumbers: number[]): n
   db.prepare(`DELETE FROM pr_rank WHERE ${whereSql}`).run(...params);
   db.prepare(`DELETE FROM pr_merge_approvals WHERE ${whereSql}`).run(...params);
   db.prepare(`DELETE FROM pr_review_handoffs WHERE ${whereSql}`).run(...params);
+  db.prepare(`DELETE FROM pr_merging_marks WHERE ${whereSql}`).run(...params);
   db.prepare(`DELETE FROM prs WHERE ${whereSql}`).run(...params);
   return leftOpen;
 });
@@ -2034,6 +2044,30 @@ const reviewHandoffHeadStmt = db.prepare<{ head_sha: string }, [string, number]>
 
 export function reviewHandoffHead(repo: string, number: number): string | null {
   return reviewHandoffHeadStmt.get(repo, number)?.head_sha ?? null;
+}
+
+const setMergingMarkStmt = db.prepare(
+  "INSERT INTO pr_merging_marks (repo, number, marked_at) VALUES (?, ?, ?) ON CONFLICT (repo, number) DO NOTHING",
+);
+const unsetMergingMarkStmt = db.prepare("DELETE FROM pr_merging_marks WHERE repo = ? AND number = ?");
+
+// Marks the PR as approved by Theo and headed for merge, or clears the mark. Unlike the review handoff it
+// survives pushes, since agents still land fixes after approval. Returns whether the stored mark changed.
+export function setMergingMark(repo: string, number: number, marked: boolean): boolean {
+  const result = marked ? setMergingMarkStmt.run(repo, number, new Date().toISOString()) : unsetMergingMarkStmt.run(repo, number);
+  return result.changes > 0;
+}
+
+const mergingMarkKeysStmt = db.prepare<{ repo: string; number: number }, []>("SELECT repo, number FROM pr_merging_marks");
+
+export function listMergingMarkKeys(): Set<string> {
+  return new Set(mergingMarkKeysStmt.all().map(prKey));
+}
+
+const hasMergingMarkStmt = db.prepare<{ found: number }, [string, number]>("SELECT 1 AS found FROM pr_merging_marks WHERE repo = ? AND number = ?");
+
+export function hasMergingMark(repo: string, number: number): boolean {
+  return hasMergingMarkStmt.get(repo, number)?.found === 1;
 }
 
 export interface CachedPrDetailRow {
@@ -2489,6 +2523,7 @@ const REPLICA_TABLES = [
   "pr_rank",
   "pr_merge_approvals",
   "pr_review_handoffs",
+  "pr_merging_marks",
   "repo_users",
   "fixer_agents",
 ] as const;

@@ -30,6 +30,8 @@ export function prRowActions(pr, host) {
   }
   // An agent hands a PR over as marked ready; the reviewer can only withdraw that handoff here.
   if (pr.readyForReview === true) add("clear-ready", "Clear marked ready", host.clearReady, "n");
+  // Likewise an agent marks a PR Merging once Theo approved it; here it can only be cleared.
+  if (pr.markedMerging === true) add("clear-merging", "Clear merging mark", host.clearMerging);
   if (view === "open") add("archive", archived ? "Unarchive" : "Archive", host.archive, "e");
   add("set-aside", "Set aside", host.setAside, "b");
   add("remind", "Remind me…", host.remind, "h");

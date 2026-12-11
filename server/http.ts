@@ -22,6 +22,8 @@ import {
   listSafeMergeApprovalKeys,
   listReviewHandoffs,
   reviewHandoffHead,
+  hasMergingMark,
+  listMergingMarkKeys,
   getMergedPrAnalyticsCache,
   upsertMergedPrAnalyticsCache,
   lastWebhookAtForPr,
@@ -49,6 +51,7 @@ import {
   setArchived,
   setSafeMergeApproval,
   setReviewHandoff,
+  setMergingMark,
   queueWorkflowRunRerun,
   setAutoMergeArmed,
   setRank,
@@ -508,6 +511,7 @@ function inboxRows(prs: PrRow[]) {
   const ranks = getRanks();
   const mergeApprovals = safeMergeApprovalEnabled() ? listSafeMergeApprovalKeys() : new Set<string>();
   const reviewHandoffs = listReviewHandoffs();
+  const mergingMarks = listMergingMarkKeys();
   const failedMergeKeys = replicaEnabled() ? replicaFailedMergeKeys() : listFailedMergeKeys();
   const agentByPr = new Map<string, AgentRow>(listFixerAgents().map((a) => [prKey(a), a]));
   const settings = readSettings();
@@ -593,6 +597,7 @@ function inboxRows(prs: PrRow[]) {
       fixerAgentExitReason: agentByPr.get(prKey(pr))?.exit_reason ?? null,
       mergeFailed: pr.state === "OPEN" && failedMergeKeys.has(prKey(pr)),
       approvedForSafeMerge: detail.state === "OPEN" && mergeApprovals.has(prKey(pr)),
+      markedMerging: detail.state === "OPEN" && mergingMarks.has(prKey(pr)),
       readyForReview: readyAt !== null,
       // Set-aside entries return once a mark is newer than the set-aside.
       readyForReviewAt: readyAt,
@@ -1046,6 +1051,7 @@ function withBaseBranchPr(
     mergeMethod: mergeMethodFor(repoName, detail.baseRefName),
     mergeMethodSource: mergeMethodSourceFor(repoName, detail.baseRefName),
     approvedForSafeMerge: approvedForSafeMerge(repoName, num, detail.state),
+    markedMerging: detail.state === "OPEN" && hasMergingMark(repoName, num),
     readyForReview: readyForReview(repoName, num, detail.state, detail.headRefOid, labelNames(detail)),
   };
 }
@@ -1347,6 +1353,7 @@ export interface PrAgentSummary {
   draft: boolean;
   merge: string;
   approvedForSafeMerge: boolean;
+  markedMerging: boolean;
   readyForReview: boolean;
   pinned: boolean;
   labels: string[];
@@ -1489,6 +1496,7 @@ export function buildPrAgentSummary(
     draft: detail.isDraft === true,
     merge: String(detail.mergeStateStatus ?? detail.mergeable ?? "UNKNOWN"),
     approvedForSafeMerge: approvedForSafeMerge(repo, number, String(detail.state ?? "UNKNOWN")),
+    markedMerging: detail.state === "OPEN" && hasMergingMark(repo, number),
     readyForReview: readyForReview(repo, number, detail.state, detail.headRefOid, labelNames(detail)),
     pinned: getRanks().has(`${repo}#${number}`),
     labels: (detail.labels?.nodes ?? []).map((label) => label.name),
@@ -1588,7 +1596,7 @@ function formatPrAgentDigest(summary: PrAgentSummary, includeComments: boolean, 
     }
   }
   if (lines.length === 0) lines.push(`No new comments. CI: ${summary.ci.state} · Review: ${summary.review}.`);
-  return `${mergeApprovalLine(summary)}\n${reviewHandoffLine(summary)}\n${lines.join("\n")}\n`;
+  return `${mergeApprovalLine(summary)}\n${mergingMarkLine(summary)}\n${reviewHandoffLine(summary)}\n${lines.join("\n")}\n`;
 }
 
 function workflowRunLine(run: PrSummaryWorkflowRun): string {
@@ -1599,6 +1607,10 @@ function workflowRunLine(run: PrSummaryWorkflowRun): string {
 
 function mergeApprovalLine(summary: PrAgentSummary): string {
   return `Merge approval: ${summary.approvedForSafeMerge ? "approved for safe merge" : "not granted"}`;
+}
+
+function mergingMarkLine(summary: PrAgentSummary): string {
+  return `Merging mark: ${summary.markedMerging ? "marked merging (Theo approved; not merge authority)" : "not marked"}`;
 }
 
 function reviewHandoffLine(summary: PrAgentSummary): string {
@@ -1635,6 +1647,7 @@ export function formatPrAgentSummary(summary: PrAgentSummary, options: AgentSumm
     `Head SHA: ${summary.headSha}`,
     `Merge state: ${summary.merge}`,
     mergeApprovalLine(summary),
+    mergingMarkLine(summary),
     reviewHandoffLine(summary),
     `Labels: ${summary.labels.length ? summary.labels.join(", ") : "none"}`,
     `Created: ${summary.createdAt}`,
@@ -4135,6 +4148,29 @@ async function handleReviewHandoff(
   return json({ readyForReview: ready, headSha });
 }
 
+// An agent marks a PR Merging once Theo approved it in chat, so the queue shows it needs no second look.
+// The mark is display only: it grants no merge authority and is not safe-merge approval. It survives pushes and
+// ends on close, merge, or unmark; the app may only clear it.
+async function handleMergingMark(owner: string, repo: string, number: string, req: Request, agent: boolean): Promise<Response> {
+  if (!validPrReference(owner, repo, number)) return json({ error: "invalid PR reference" }, 400);
+  const body: unknown = await req.json().catch(() => null);
+  const merging = body && typeof body === "object" && "merging" in body ? body.merging : null;
+  if (typeof merging !== "boolean") return json({ error: "merging must be a boolean" }, 400);
+  if (merging && !agent) return json({ error: "only an agent marks a PR merging" }, 403);
+  const repoName = `${owner}/${repo}`;
+  const num = Number(number);
+  if (merging) {
+    const pr = getPr(repoName, num);
+    if (!pr || JSON.parse(pr.detail_json).state !== "OPEN") return json({ error: `${repoName}#${num} is not an open inbox PR` }, 409);
+  }
+  if (setMergingMark(repoName, num, merging)) {
+    invalidatePr(repoName, num);
+    invalidateInbox();
+  }
+  trackStep("mark-merging", merging ? "on" : "off", agent ? { client: "cli" } : {});
+  return json({ markedMerging: merging });
+}
+
 function runGit(root: string, args: string[]): { success: boolean; stdout: string; stderr: string } {
   try {
     const proc = Bun.spawnSync(["git", "-C", root, ...args], { stdout: "pipe", stderr: "pipe" });
@@ -4242,7 +4278,7 @@ export function buildFetchHandler(port: number, dependencyOverrides: Partial<Htt
         || (req.method === "POST" && url.pathname === "/api/notifications/claim")
         || (req.method === "POST" && url.pathname === "/api/system-issues/retry")
         || (req.method === "DELETE" && parts.length === 3 && parts[0] === "api" && parts[1] === "mutations")
-        || (req.method === "POST" && parts.length === 6 && parts[0] === "api" && parts[1] === "pr" && (parts[5] === "merge-method" || parts[5] === "merge-approval" || parts[5] === "review-handoff"))
+        || (req.method === "POST" && parts.length === 6 && parts[0] === "api" && parts[1] === "pr" && (parts[5] === "merge-method" || parts[5] === "merge-approval" || parts[5] === "review-handoff" || parts[5] === "merging"))
         || (
           req.method === "POST" && parts.length === 7 &&
           parts[0] === "api" && parts[1] === "actions" && parts[2] === "runs" &&
@@ -4798,6 +4834,19 @@ export function buildFetchHandler(port: number, dependencyOverrides: Partial<Htt
     }
     if (
       req.method === "POST" &&
+      parts.length === 7 &&
+      parts[0] === "api" &&
+      parts[1] === "agent" &&
+      parts[2] === "pr" &&
+      parts[6] === "merging"
+    ) {
+      if (!trustedCliHost || req.headers.get("x-pr-cockpit-cli") !== "1") {
+        return json({ error: "trusted CLI request required" }, 403);
+      }
+      return handleMergingMark(parts[3]!, parts[4]!, parts[5]!, req, true);
+    }
+    if (
+      req.method === "POST" &&
       parts.length === 8 &&
       parts[0] === "api" &&
       parts[1] === "agent" &&
@@ -4822,6 +4871,9 @@ export function buildFetchHandler(port: number, dependencyOverrides: Partial<Htt
     }
     if (req.method === "POST" && parts.length === 6 && parts[0] === "api" && parts[1] === "pr" && parts[5] === "review-handoff") {
       return handleReviewHandoff(parts[2]!, parts[3]!, parts[4]!, req, runtime, false);
+    }
+    if (req.method === "POST" && parts.length === 6 && parts[0] === "api" && parts[1] === "pr" && parts[5] === "merging") {
+      return handleMergingMark(parts[2]!, parts[3]!, parts[4]!, req, false);
     }
     if (req.method === "POST" && parts.length === 6 && parts[0] === "api" && parts[1] === "pr" && parts[5] === "merge-method") {
       const repoName = `${parts[2]!}/${parts[3]!}`;

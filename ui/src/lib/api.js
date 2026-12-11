@@ -77,6 +77,17 @@ export async function clearReviewHandoff(repo, number) {
   if (!res.ok) throw new Error(body?.error || `review handoff ${res.status}`);
 }
 
+// Agents mark a PR merging through the CLI once Theo approved it; the app can only clear the mark.
+export async function clearMergingMark(repo, number) {
+  const res = await fetch(`/api/pr/${repo}/${number}/merging`, {
+    method: "POST",
+    headers: { "content-type": "application/json" },
+    body: JSON.stringify({ merging: false }),
+  });
+  const body = await res.json().catch(() => null);
+  if (!res.ok) throw new Error(body?.error || `merging mark ${res.status}`);
+}
+
 // A stale tracked snapshot comes back immediately and flagged; `fresh` waits for its refresh.
 // `prefetch` reads only what the server already holds locally: 204 (null here) when it has nothing.
 export async function fetchPrDetailSnapshot(repo, number, { fresh = false, prefetch = false, view = true } = {}) {

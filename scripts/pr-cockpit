@@ -36,6 +36,9 @@ Mutation commands:
   pin, unpin           bookmark or unbookmark the PR in Cockpit's pinned order
   mark-ready, unmark-ready
                        queue the verified current head in Cockpit's Ready section, or withdraw it
+  mark-merging, unmark-merging
+                       after Theo approves the PR, list it under Merging, or withdraw it; display only,
+                       never merge authority or safe-merge approval; survives pushes, ends on close or merge
   edit-body            replace the PR body from --body-file
   edit-title           replace the PR title with one quoted positional argument
   edit-base            retarget the PR onto one existing base branch
@@ -244,7 +247,7 @@ fi
 
 command="read"
 case "${1:-}" in
-  listen|runs|resolve|cache-run|comment|reply|unresolve|dismiss-alert|review|merge|update-branch|ready-for-review|convert-to-draft|close|reopen|pin|unpin|mark-ready|unmark-ready|edit-body|edit-title|edit-base|auto-merge|cockpit-auto-merge|inline-comment|assign|unassign|request-reviewers|unrequest-reviewers|add-labels|remove-labels)
+  listen|runs|resolve|cache-run|comment|reply|unresolve|dismiss-alert|review|merge|update-branch|ready-for-review|convert-to-draft|close|reopen|pin|unpin|mark-ready|unmark-ready|mark-merging|unmark-merging|edit-body|edit-title|edit-base|auto-merge|cockpit-auto-merge|inline-comment|assign|unassign|request-reviewers|unrequest-reviewers|add-labels|remove-labels)
     command="$1"
     shift
     ;;
@@ -252,7 +255,7 @@ esac
 
 mutation_command=0
 case "$command" in
-  comment|reply|unresolve|dismiss-alert|review|merge|update-branch|ready-for-review|convert-to-draft|close|reopen|pin|unpin|mark-ready|unmark-ready|edit-body|edit-title|edit-base|auto-merge|cockpit-auto-merge|inline-comment|assign|unassign|request-reviewers|unrequest-reviewers|add-labels|remove-labels)
+  comment|reply|unresolve|dismiss-alert|review|merge|update-branch|ready-for-review|convert-to-draft|close|reopen|pin|unpin|mark-ready|unmark-ready|mark-merging|unmark-merging|edit-body|edit-title|edit-base|auto-merge|cockpit-auto-merge|inline-comment|assign|unassign|request-reviewers|unrequest-reviewers|add-labels|remove-labels)
     mutation_command=1
     ;;
 esac
@@ -543,14 +546,15 @@ switch (operation) {
     for (const pr of prs) console.log(`- #${pr.number} [${pr.state}] ${pr.title} — @${pr.author} — ${pr.updatedAt}`);
     break;
   case "pr-fingerprint": {
-    // Merge consent and the review handoff, like PR state, wake every scope so neither change is slept through.
+    // Merge consent, the merging mark, and the review handoff, like PR state, wake every scope so no change is slept through.
     const approvedForSafeMerge = input.approvedForSafeMerge ?? false;
     const readyForReview = input.readyForReview ?? false;
+    const markedMerging = input.markedMerging ?? false;
     if (argument === "ci") {
       // The second line stays PENDING while checks progress, so --ci-only waits for a settled verdict;
       // the third counts failures, so a check failing while others still run wakes it once.
       const ci = input.ci ?? null;
-      console.log(stable({ state: input.state ?? null, approvedForSafeMerge, readyForReview }));
+      console.log(stable({ state: input.state ?? null, approvedForSafeMerge, markedMerging, readyForReview }));
       console.log(String(ci?.state ?? "").toUpperCase() === "PENDING" ? "PENDING" : stable(ci));
       console.log((Number(ci?.failed) || 0) + (Number(ci?.cancelled) || 0));
       break;
@@ -559,6 +563,7 @@ switch (operation) {
       console.log(stable({
         state: input.state ?? null,
         approvedForSafeMerge,
+        markedMerging,
         readyForReview,
         openComments: input.openComments ?? [],
         openCommentsComplete: input.openCommentsComplete ?? false,
@@ -566,7 +571,7 @@ switch (operation) {
       break;
     }
     if (argument === "conflicts") {
-      console.log(stable({ state: input.state ?? null, approvedForSafeMerge, readyForReview, merge: input.merge ?? null }));
+      console.log(stable({ state: input.state ?? null, approvedForSafeMerge, markedMerging, readyForReview, merge: input.merge ?? null }));
       break;
     }
     delete input.snapshot;
@@ -1030,6 +1035,11 @@ try {
       exact(0, `${command} takes only a PR reference`);
       payload = { ready: command === "mark-ready" };
       break;
+    case "mark-merging":
+    case "unmark-merging":
+      exact(0, `${command} takes only a PR reference`);
+      payload = { merging: command === "mark-merging" };
+      break;
     case "edit-body":
       exact(0, "edit-body takes only a PR reference");
       payload = { kind: "edit-body", body: await body() };
@@ -1145,6 +1155,18 @@ try {
     });
     const result = await response.json().catch(() => null);
     if (!response.ok) fail(result?.error || `review handoff failed (${response.status})`);
+    console.log(JSON.stringify(result));
+    process.exit(0);
+  }
+
+  if (command === "mark-merging" || command === "unmark-merging") {
+    const response = await fetch(`${baseUrl}/merging`, {
+      method: "POST",
+      headers: { "content-type": "application/json", "x-pr-cockpit-cli": "1" },
+      body: JSON.stringify(payload),
+    });
+    const result = await response.json().catch(() => null);
+    if (!response.ok) fail(result?.error || `merging mark failed (${response.status})`);
     console.log(JSON.stringify(result));
     process.exit(0);
   }

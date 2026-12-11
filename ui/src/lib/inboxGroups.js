@@ -65,11 +65,11 @@ function orderGroup(stack, rows, sortUnits = (units) => units) {
 const STATES = [["merging", "Merging"], ["ready", "Ready"], ["open", "Open"]];
 const TITLE = "title:";
 
-// The inbox's top level. Merging holds PRs approved for safe merge or with GitHub auto-merge on, Ready
-// the marked-ready handoffs (`readyReview`), and Open everything else; Kitchen, CI, pins, and failed
-// merges show on the row and never move a PR between states.
+// The inbox's top level. Merging holds PRs Theo approved: an agent's merging mark, safe-merge approval, or
+// GitHub auto-merge. Ready holds the marked-ready handoffs (`readyReview`), and Open everything else;
+// Kitchen, CI, pins, and failed merges show on the row and never move a PR between states.
 export function prState(pr, options) {
-  if (isApprovedForSafeMerge(pr, options.safeMergeApproval) || pr.autoMergeEnabled === true) return "merging";
+  if (pr.markedMerging === true || isApprovedForSafeMerge(pr, options.safeMergeApproval) || pr.autoMergeEnabled === true) return "merging";
   if (options.readyReview && pr.readyForReview === true) return "ready";
   return "open";
 }
@@ -111,12 +111,15 @@ export function inboxGroupId(pr, options) {
 
 // The inbox's ordered sections, each `{ id, title, label, depth, ancestors, total, units, unrankedCount, items }`
 // with `items` holding `{ pr, stacked }` rows and a `{ divider: true }` before pinned roots. Merging,
-// Ready, and Open head the list in that order; under each, title groups nest by type and then each scope
-// segment (`fix(send/ios)` sits in `fix` › `send` › `ios`), or manual groups follow the configured order,
-// with Other last. `label` is the last segment, `ancestors` the enclosing section ids outermost first,
-// and `total` counts a section's rows plus every descendant's; an ancestor without rows of its own still
-// heads its subtree. Beyond inboxGroupId's options: `listOrder` re-sorts unpinned roots by time, and
-// `reveal(id)` also shows an empty section.
+// Ready, and Open head the list in that order at depth 0; under each, title groups nest by type and then
+// each scope segment, or manual groups follow the configured order, with Other last. To spend as few
+// rows as possible while staying grouped, a group whose only content is one subgroup merges with it into
+// one header (`prototype(feat/meetings/live-assistant)` at the top, `send/ios` below a type), and then a
+// nested group holding a single PR and nothing else hands the PR to its parent group, whose rows' own
+// titles still name the scope. `label` is the header text, `ancestors` the enclosing section ids outermost first, and `total`
+// counts a section's rows plus every descendant's. Beyond inboxGroupId's options: `listOrder` re-sorts
+// unpinned roots by time, and `reveal(id)` also shows an empty section, which is never folded or merged
+// away so a drag can land on it.
 export function inboxGroups(prs, options) {
   const { stack, grouping, listOrder, reveal = () => false } = options;
   const buckets = new Map();
@@ -126,29 +129,61 @@ export function inboxGroups(prs, options) {
     buckets.get(id).push(pr);
   }
   // Every state offers the same groups, so a drag can reveal its destination in another state.
+  const other = grouping.mode === "manual" ? "Ungrouped" : "Other";
   const categories = [...(grouping.mode === "manual"
     ? grouping.groups.map((group) => ({ category: `group:${group.id}`, title: group.name, label: group.name, parents: [] }))
     : titleCategories(new Set([...buckets.keys()].map((id) => id.slice(id.indexOf(":") + 1)).filter((category) => category.startsWith(TITLE))))),
-    { category: "other", title: grouping.mode === "manual" ? "Ungrouped" : "Other", label: grouping.mode === "manual" ? "Ungrouped" : "Other", parents: [] }];
+    { category: "other", title: other, label: other, parents: [] }];
   const sortUnits = (units) => sortPrs(orderQueueUnits(units), listOrder);
+  const prune = (node) => {
+    node.children = node.children.filter(prune);
+    return node.rows.length > 0 || node.children.length > 0 || node.revealed;
+  };
+  // Runs after compress, so a lone PR's chain is already one group: below the top it joins its parent,
+  // and at the top it keeps its full-path header.
+  const fold = (node, nested) => {
+    for (const child of node.children) fold(child, true);
+    if (!nested) return;
+    node.children = node.children.filter((child) => {
+      if (child.children.length > 0 || child.rows.length !== 1 || child.revealed) return true;
+      node.rows.push(child.rows[0]);
+      return false;
+    });
+  };
+  const compress = (node) => {
+    node.children = node.children.map((child) => {
+      while (child.rows.length === 0 && child.children.length === 1 && !child.revealed) {
+        const [only] = child.children;
+        only.segments = [...child.segments, ...only.segments];
+        child = only;
+      }
+      compress(child);
+      return child;
+    });
+  };
+  const total = (node) => node.rows.length + node.children.reduce((sum, child) => sum + total(child), 0);
   const sections = [];
+  const emit = (node, ancestors) => {
+    const { segments } = node;
+    const label = segments.length === 1 ? segments[0]
+      : ancestors.length === 1 ? `${segments[0]}(${segments.slice(1).join("/")})`
+      : segments.join("/");
+    sections.push({ id: node.id, title: node.title, label, depth: ancestors.length, ancestors, total: total(node), ...orderGroup(stack, node.rows, sortUnits) });
+    for (const child of node.children) emit(child, [...ancestors, node.id]);
+  };
   for (const [state, stateTitle] of STATES) {
-    const nested = categories.map(({ category, title, label, parents }) => ({
-      id: `${state}:${category}`, title: `${stateTitle} · ${title}`, label, ancestors: [state, ...parents.map((parent) => `${state}:${parent}`)],
-    }));
-    const visible = new Set();
-    for (const { id, ancestors } of nested) if (buckets.has(id) || reveal(id)) for (const shownId of [...ancestors, id]) visible.add(shownId);
-    if (reveal(state)) visible.add(state);
-    for (const { id, title, label = title, ancestors = [] } of [{ id: state, title: stateTitle }, ...nested]) {
-      if (!visible.has(id)) continue;
-      const rows = buckets.get(id) ?? [];
-      sections.push({ id, title, label, depth: ancestors.length, ancestors, total: rows.length, ...orderGroup(stack, rows, sortUnits) });
+    const root = { id: state, title: stateTitle, segments: [stateTitle], rows: [], children: [], revealed: reveal(state) };
+    const nodes = new Map();
+    for (const { category, title, label, parents } of categories) {
+      const id = `${state}:${category}`;
+      const node = { id, title: `${stateTitle} · ${title}`, segments: [label], rows: [...(buckets.get(id) ?? [])], children: [], revealed: reveal(id) };
+      nodes.set(category, node);
+      (parents.length ? nodes.get(parents.at(-1)) : root).children.push(node);
     }
-  }
-  const byId = new Map(sections.map((section) => [section.id, section]));
-  for (const section of sections) {
-    const own = buckets.get(section.id)?.length ?? 0;
-    for (const id of section.ancestors) byId.get(id).total += own;
+    if (!prune(root)) continue;
+    compress(root);
+    fold(root, false);
+    emit(root, []);
   }
   return sections;
 }

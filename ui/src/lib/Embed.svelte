@@ -1,6 +1,6 @@
 <script>
   import { untrack } from "svelte";
-  import { clearReviewHandoff, enqueueMutation, fetchInbox, fetchPrDetail, fetchPrRows, fetchSettings, reorderPr, setArchived, setMergeApproval } from "./api.js";
+  import { clearMergingMark, clearReviewHandoff, enqueueMutation, fetchInbox, fetchPrDetail, fetchPrRows, fetchSettings, reorderPr, setArchived, setMergeApproval } from "./api.js";
   import { burstGate } from "./burstGate.js";
   import { connectEvents } from "./events.js";
   import { cookingStage, isBurnt } from "../../../shared/cookingStage.js";
@@ -284,6 +284,10 @@
       }),
       clearReady: (target) => failSoft("clear marked ready", async () => {
         await clearReviewHandoff(target.repo, target.number);
+        refreshRow(target);
+      }),
+      clearMerging: (target) => failSoft("clear the merging mark", async () => {
+        await clearMergingMark(target.repo, target.number);
         refreshRow(target);
       }),
       approve: (target) => failSoft("update safe-merge approval", async () => {

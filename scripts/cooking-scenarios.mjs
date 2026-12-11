@@ -248,9 +248,9 @@ export function readyForReviewScenario() {
         [...node.querySelectorAll(".group-body .row .num")].map((num) => num.textContent).join(","),
       ].join(":")));
       const expected = [
-        "Merging 2:", "feat 1:", "search 1:#515", "fix 1:", "export 1:#513",
-        "Ready 1:", "feat 1:", "search 1:", "ranking 1:#512",
-        "Open 4:", "feat 1:", "search 1:#501", "fix 1:", "upload 1:#505", "Other 2:#508,#514",
+        "Merging 2:", "feat(search) 1:#515", "fix(export) 1:#513",
+        "Ready 1:", "feat(search/ranking) 1:#512",
+        "Open 4:", "feat(search) 1:#501", "fix(upload) 1:#505", "Other 2:#508,#514",
       ];
       if (sections.join("|") !== expected.join("|")) throw new Error(`Unexpected state sections: ${sections.join("|")}`);
     },
