@@ -123,6 +123,9 @@
         {#if compact && pr.rank != null}
           <span class="badge" title="Pinned until merged or archived">Pinned</span>
         {/if}
+        {#if pr.mergeFailed}
+          <span class="merge-failed" title="The last merge attempt failed">Merge failed</span>
+        {/if}
         {#if burnt}
           <span class="cooking-stage burnt" title="kitchen: burnt — needs intervention">Burnt</span>
         {:else if cooking}
@@ -183,6 +186,7 @@
   .cooking-stage { display: inline-flex; align-items: center; gap: 5px; color: var(--text); border: 1px solid color-mix(in srgb, #d99a39 45%, transparent); background: color-mix(in srgb, #d99a39 10%, transparent); border-radius: 4px; padding: 1px 5px; }
   .cooking-indicator { width: 7px; height: 7px; border-radius: 50%; background: #d99a39; flex-shrink: 0; }
   .cooking-stage.burnt { color: var(--fail); border-color: color-mix(in srgb, var(--fail) 45%, transparent); background: var(--fail-bg); }
+  .merge-failed { display: inline-flex; align-items: center; color: var(--fail); border: 1px solid color-mix(in srgb, var(--fail) 45%, transparent); background: var(--fail-bg); border-radius: 4px; padding: 1px 5px; }
   .archived-row {
     opacity: 0.5;
   }

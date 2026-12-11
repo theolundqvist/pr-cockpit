@@ -1,22 +1,13 @@
 import { expect, test } from "bun:test";
 import { categoryForPr, normalizePrGrouping, orderQueueUnits, parsePrTitle, planGroupDrop, retitleForCategory } from "./prGrouping.ts";
 
-test("feature groups come only from the title scope, ignoring keyword configuration", () => {
-  const config = normalizePrGrouping({ mode: "feature", groups: [{ id: "billing", name: "Billing", keywords: "billing" }] });
-  expect(categoryForPr("DRAFT feat( Billing )!: Add settings", config)).toBe("feature:billing");
-  expect(categoryForPr("fix: Correct billing totals", config)).toBe("other");
-  expect(categoryForPr("Fix billing", config)).toBe("other");
-  expect(categoryForPr("chore(other): Tidy", config)).toBe("other");
-  expect(categoryForPr("feat( Outlook / Send/ ): Retry", config)).toBe("feature:outlook/send");
-});
-
-test("types follow the title contract, including drafts and scoped breaking changes", () => {
-  const config = normalizePrGrouping({ mode: "type" });
-  expect(categoryForPr("feat(settings)!: Add shortcuts", config)).toBe("type:feat");
-  expect(categoryForPr("DRAFT fix: Restore selection", config)).toBe("type:fix");
+test("title groups key on the type, then each lowercased scope segment", () => {
+  const config = normalizePrGrouping({ mode: "title" });
+  expect(categoryForPr("workstream(feat/offline/desktop): Queue sends", config)).toBe("title:workstream/feat/offline/desktop");
+  expect(categoryForPr("DRAFT fix( Send / iOS/ )!: Retry", config)).toBe("title:fix/send/ios");
+  expect(categoryForPr("feat: No scope", config)).toBe("title:feat");
   expect(categoryForPr("FEAT(settings): Add shortcuts", config)).toBe("other");
   expect(categoryForPr("A fix for settings", config)).toBe("other");
-  expect(categoryForPr("unknown: title", config)).toBe("other");
 });
 
 test("title contract parses draft prefix, type, scope, and breaking marker", () => {
@@ -30,35 +21,16 @@ test("title contract parses draft prefix, type, scope, and breaking marker", () 
   expect(parsePrTitle("feat(x):missing space")).toMatchObject({ type: null, scope: null });
 });
 
-test("queue order puts drafts last, then status, then type, keeping incoming order on ties", () => {
+test("queue order puts drafts last, keeping incoming order otherwise", () => {
   const rows = [
-    { title: "DRAFT feat(a): draft by title", status: 0 },
-    { title: "chore(a): waiting chore", status: 2 },
-    { title: "fix(a): ready fix", status: 0 },
-    { title: "feat(a): github draft", isDraft: true, status: 0 },
-    { title: "Untyped ready work", status: 0 },
-    { title: "feat(a): ready feature", status: 0 },
-    { title: "perf(a): your move perf", status: 1 },
-    { title: "feat(a): second ready feature", status: 0 },
+    { title: "DRAFT feat(a): draft by title" },
+    { title: "chore(a): waiting chore" },
+    { title: "feat(a): github draft", isDraft: true },
+    { title: "Untyped work" },
   ];
-  expect(orderQueueUnits(rows, (row) => row.status).map((row) => row.title)).toEqual([
-    "feat(a): ready feature",
-    "feat(a): second ready feature",
-    "fix(a): ready fix",
-    "Untyped ready work",
-    "perf(a): your move perf",
-    "chore(a): waiting chore",
-    "DRAFT feat(a): draft by title",
-    "feat(a): github draft",
-  ]);
-  // Without a status ranking only drafts move; everything else keeps its incoming order.
   expect(orderQueueUnits(rows).map((row) => row.title)).toEqual([
     "chore(a): waiting chore",
-    "fix(a): ready fix",
-    "Untyped ready work",
-    "feat(a): ready feature",
-    "perf(a): your move perf",
-    "feat(a): second ready feature",
+    "Untyped work",
     "DRAFT feat(a): draft by title",
     "feat(a): github draft",
   ]);
@@ -70,72 +42,56 @@ test("removed manual groups fall back without losing PRs", () => {
   expect(categoryForPr("Anything", { ...config, groups: [] }, "billing")).toBe("other");
 });
 
-test("missing and malformed configuration preserve the default mode", () => {
-  expect(normalizePrGrouping(null).mode).toBe("status");
-  expect(normalizePrGrouping({ mode: "unexpected" }).mode).toBe("status");
+test("retired and malformed modes fall back to title grouping", () => {
+  for (const mode of [undefined, "status", "feature", "type", "unexpected"]) expect(normalizePrGrouping({ mode }).mode).toBe("title");
+  expect(normalizePrGrouping(null).mode).toBe("title");
   // Stored keyword lists from the retired keyword grouping are dropped.
   expect(normalizePrGrouping({ groups: [null, { id: "one", name: " First ", keywords: "a, b" }, { id: "one", name: "Duplicate" }, { id: "bad/id", name: "Invalid" }] }).groups)
     .toEqual([{ id: "one", name: "First" }]);
 });
 
-test("type moves replace only the type, and supply one to titles without it", () => {
-  expect(retitleForCategory("DRAFT feat( Billing )!: Add settings", "type", "type:fix")).toBe("DRAFT fix( Billing )!: Add settings");
-  expect(retitleForCategory("unknown: title", "type", "type:docs")).toBe("docs: title");
-  expect(retitleForCategory("DRAFT Rework everything", "type", "type:refactor")).toBe("DRAFT refactor: Rework everything");
-  expect(retitleForCategory("FEAT(settings): Add", "type", "type:feat")).toBe("feat: FEAT(settings): Add");
-  expect(retitleForCategory("fix(Settings): Keep casing", "type", "type:fix")).toBe("fix(Settings): Keep casing");
-  // Other is where unrecognized titles land, not a type a title can be given.
-  expect(retitleForCategory("fix: Anything", "type", "other")).toBeNull();
-  expect(retitleForCategory("fix: Anything", "type", "type:unknown")).toBeNull();
-});
-
-test("feature moves replace only the scope and never invent a type", () => {
-  expect(retitleForCategory("DRAFT feat!: Add settings", "feature", "feature:billing")).toBe("DRAFT feat(billing)!: Add settings");
-  expect(retitleForCategory("fix( Settings )!: Keep", "feature", "feature:billing")).toBe("fix(billing)!: Keep");
-  expect(retitleForCategory("fix(Settings): Keep casing", "feature", "feature:settings")).toBe("fix(Settings): Keep casing");
-  expect(retitleForCategory("DRAFT fix(Settings)!: Leave", "feature", "other")).toBe("DRAFT fix!: Leave");
-  expect(retitleForCategory("chore(other): Tidy", "feature", "other")).toBe("chore: Tidy");
-  expect(retitleForCategory("Rework everything", "feature", "feature:billing")).toBeNull();
-  expect(retitleForCategory("DRAFT Rework everything", "feature", "other")).toBe("DRAFT Rework everything");
+test("title moves replace only the prefix, and give one to titles without it", () => {
+  expect(retitleForCategory("DRAFT feat( Billing )!: Add settings", "title:fix/send/ios")).toBe("DRAFT fix(send/ios)!: Add settings");
+  expect(retitleForCategory("workstream(feat/offline): Queue", "title:workstream")).toBe("workstream: Queue");
+  expect(retitleForCategory("DRAFT Rework everything", "title:refactor")).toBe("DRAFT refactor: Rework everything");
+  // A title already in the group keeps its own spelling.
+  expect(retitleForCategory("fix( Send/iOS ): Keep casing", "title:fix/send/ios")).toBe("fix( Send/iOS ): Keep casing");
+  // Other is where titles outside the contract land, not a prefix a title can be given.
+  expect(retitleForCategory("fix: Anything", "other")).toBeNull();
 });
 
 test("every retitled drop lands in the group it was dropped on", () => {
-  const titles = ["DRAFT feat( Billing )!: Add settings", "Rework everything", "unknown(x): y", "docs!: Explain"];
-  for (const mode of ["type", "feature"] as const) {
-    const config = normalizePrGrouping({ mode });
-    const targets = mode === "type" ? ["type:fix", "type:docs"] : ["feature:billing", "feature:search", "other"];
-    for (const title of titles) for (const target of targets) {
-      const next = retitleForCategory(title, mode, target);
-      if (next !== null) expect(categoryForPr(next, config)).toBe(target);
+  const config = normalizePrGrouping({ mode: "title" });
+  for (const title of ["DRAFT feat( Billing )!: Add settings", "Rework everything", "docs!: Explain"]) {
+    for (const target of ["title:fix", "title:workstream/feat/offline", "title:docs/a"]) {
+      expect(categoryForPr(retitleForCategory(title, target)!, config)).toBe(target);
     }
   }
 });
 
-const base = { title: "feat(billing): Add totals", mode: "type" as const, pinned: false, approved: false, approvalEnabled: true };
+const base = { title: "fix(send): Retry", mode: "title" as const, approved: false, autoMerge: false, approvalEnabled: true };
 
-test("drops never move a PR into or out of a failed merge, or between computed statuses", () => {
-  expect(planGroupDrop({ ...base, from: "merge-failed", to: "pinned" })).toBeNull();
-  expect(planGroupDrop({ ...base, from: "type:feat", to: "merge-failed" })).toBeNull();
-  expect(planGroupDrop({ ...base, mode: "status", from: "pinned", to: "ready", pinned: true })).toBeNull();
-  expect(planGroupDrop({ ...base, from: "type:feat", to: "other" })).toBeNull();
-  expect(planGroupDrop({ ...base, from: "type:feat", to: "type:feat" })).toBeNull();
+test("entering Merging approves, leaving it revokes, and a different group also retitles", () => {
+  expect(planGroupDrop({ ...base, from: "open:title:fix/send", to: "merging" })).toEqual({ approve: true });
+  expect(planGroupDrop({ ...base, from: "open:title:fix/send", to: "merging:title:fix/send" })).toEqual({ approve: true });
+  expect(planGroupDrop({ ...base, from: "open:title:fix/send", to: "merging:title:feat" })).toEqual({ approve: true, title: "feat: Retry" });
+  expect(planGroupDrop({ ...base, from: "merging:title:fix/send", to: "open", approved: true })).toEqual({ approve: false });
+  expect(planGroupDrop({ ...base, from: "open:title:fix/send", to: "open:title:fix/send/ios" })).toEqual({ title: "fix(send/ios): Retry" });
 });
 
-test("approval is granted only by its own section, only while the feature is on", () => {
-  expect(planGroupDrop({ ...base, from: "pinned", to: "approved", pinned: true })).toEqual({ approve: true });
-  expect(planGroupDrop({ ...base, from: "type:feat", to: "approved", approvalEnabled: false })).toBeNull();
-  expect(planGroupDrop({ ...base, mode: "status", from: "ready", to: "approved" })).toEqual({ approve: true });
-  expect(planGroupDrop({ ...base, from: "type:feat", to: "pinned" })).toEqual({ pin: true });
+test("drops never fake a handoff, auto-merge, or a disabled approval", () => {
+  expect(planGroupDrop({ ...base, from: "open:title:fix/send", to: "ready:title:fix/send" })).toBeNull();
+  expect(planGroupDrop({ ...base, from: "ready:title:fix/send", to: "open:title:fix/send" })).toBeNull();
+  expect(planGroupDrop({ ...base, from: "merging:title:fix/send", to: "open:title:fix/send", autoMerge: true, approved: true })).toBeNull();
+  expect(planGroupDrop({ ...base, from: "open:title:fix/send", to: "merging", approvalEnabled: false })).toBeNull();
+  expect(planGroupDrop({ ...base, from: "open:title:fix/send", to: "open:other" })).toBeNull();
+  expect(planGroupDrop({ ...base, from: "open:title:fix/send", to: "open:title:fix/send" })).toBeNull();
+  // Within Ready, a drop still retitles.
+  expect(planGroupDrop({ ...base, from: "ready:title:fix/send", to: "ready:title:feat" })).toEqual({ title: "feat: Retry" });
 });
 
-test("leaving approval or a pin clears it so the destination shows the PR", () => {
-  expect(planGroupDrop({ ...base, from: "approved", to: "pinned", approved: true, pinned: true })).toEqual({ approve: false, pin: true });
-  expect(planGroupDrop({ ...base, from: "approved", to: "type:fix", approved: true, pinned: true }))
-    .toEqual({ approve: false, pin: false, title: "fix(billing): Add totals" });
-  // Returning to the group the title already names only releases the pin.
-  expect(planGroupDrop({ ...base, from: "pinned", to: "type:feat", pinned: true })).toEqual({ pin: false });
-  expect(planGroupDrop({ ...base, mode: "feature", from: "pinned", to: "other", pinned: true, title: "Untyped" })).toEqual({ pin: false });
-  expect(planGroupDrop({ ...base, mode: "feature", from: "other", to: "feature:billing", title: "Untyped" })).toBeNull();
-  expect(planGroupDrop({ ...base, mode: "manual", from: "pinned", to: "other", pinned: true })).toEqual({ pin: false, assignment: null });
-  expect(planGroupDrop({ ...base, mode: "manual", from: "other", to: "group:billing" })).toEqual({ assignment: "billing" });
+test("manual drops reassign the stack's group", () => {
+  expect(planGroupDrop({ ...base, mode: "manual", from: "open:other", to: "open:group:billing" })).toEqual({ assignment: "billing" });
+  expect(planGroupDrop({ ...base, mode: "manual", from: "open:group:billing", to: "open:other" })).toEqual({ assignment: null });
+  expect(planGroupDrop({ ...base, mode: "manual", from: "open:other", to: "open:title:fix" })).toBeNull();
 });

@@ -73,16 +73,13 @@
       stack: prStack(prs),
       grouping: prefs.prGrouping,
       assignments: assignments.values,
-      viewerLogin,
-      cooking: prefs.cookingSectionEnabled,
       readyReview: true,
       safeMergeApproval: prefs.safeMergeApprovalEnabled,
       listOrder: "queue",
-    }).map(({ id, title, items }) => ({
-      id,
-      title,
-      entries: items.filter((item) => item.pr).map(({ pr, stacked }) => ({ key: keyOf.get(pr), pr, stacked })),
-    }));
+    }).flatMap(({ id, title, items }) => {
+      const rows = items.filter((item) => item.pr);
+      return rows.length ? [{ id, title, entries: rows.map(({ pr, stacked }) => ({ key: keyOf.get(pr), pr, stacked })) }] : [];
+    });
   }
 
   $effect(() => {

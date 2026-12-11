@@ -39,11 +39,3 @@ function baseClassify(pr, viewerLogin) {
   if (pr.isDraft) return { group: "waiting", tone: "wait", label: "draft" };
   return { group: "waiting", tone: "wait", label: "in review" };
 }
-
-export const GROUP_ORDER = ["ready", "yours", "waiting"];
-
-export const GROUP_TITLES = {
-  ready: "Ready to merge",
-  yours: "Your move",
-  waiting: "Waiting",
-};

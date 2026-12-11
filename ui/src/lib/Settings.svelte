@@ -649,12 +649,10 @@
           <label class="field field-wide">
             <span class="label">Group review queue by</span>
             <select class="input" bind:value={grouping.mode}>
-              <option value="status">Review status (default)</option>
+              <option value="title">Title prefix (default)</option>
               <option value="manual">Manual groups</option>
-              <option value="feature">Feature area</option>
-              <option value="type">PR type (feat, fix, etc.)</option>
             </select>
-            <span class="hint">Pinned PRs stay at the top.</span>
+            <span class="hint">Merging, Ready, and Open head the queue; these groups nest inside each. Pinned PRs keep their order at the end of their group.</span>
           </label>
           {#if grouping.mode === "manual"}
             <div class="field field-wide group-editor">
@@ -670,10 +668,8 @@
               <span class="hint">Unmatched PRs appear in Ungrouped. Removing a group keeps its PRs.</span>
               <button class="btn" type="button" disabled={grouping.groups.length >= 50} onclick={() => grouping.groups = [...grouping.groups, { id: crypto.randomUUID(), name: "" }]}>Add group</button>
             </div>
-          {:else if grouping.mode === "feature"}
-            <span class="hint field-wide">Uses the title scope, such as settings in feat(settings):. Titles without a scope appear in Other. Drafts sort last in each group.</span>
-          {:else if grouping.mode === "type"}
-            <span class="hint field-wide">Uses title prefixes such as feat:, fix:, and refactor:. Titles without a recognized prefix appear in Other.</span>
+          {:else}
+            <span class="hint field-wide">Nests by the text before the parentheses, then each / segment inside them: workstream(feat/offline): sits in workstream › feat › offline. Titles without a prefix appear in Other. Drafts sort last in each group.</span>
           {/if}
 
           <label class="check-field settings-option field-wide">
@@ -735,8 +731,8 @@
           <label class="check-field settings-option field-wide">
             <input class="check" type="checkbox" bind:checked={cookingSectionEnabled} />
             <span class="check-text">
-              <span class="check-label">Separate PRs that are cooking</span>
-              <span class="hint">List burnt Kitchen PRs first, group active ones by stage in Your queue, and show merged completions in Notifications. Failed merges stay visible.</span>
+              <span class="check-label">Show Kitchen stages</span>
+              <span class="hint">Mark each PR's Kitchen stage, including burnt orders, on its row, and show merged completions in Notifications.</span>
             </span>
           </label>
 
