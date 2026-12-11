@@ -1,6 +1,6 @@
 // Runs against shoot-views' isolated server, including real settings persistence.
 export function groupingScenarios() {
-  return ["manual", "title", "settings"].map((mode) => ({
+  return ["manual", "feature", "type", "settings"].map((mode) => ({
     name: `inbox-grouping-${mode}`,
     route: "#/settings/general",
     sidebar: true, // The narrow layout keeps its bottom navigation visible.
@@ -47,13 +47,14 @@ export function groupingScenarios() {
         return;
       }
       await page.evaluate(() => { location.hash = "#/"; });
-      if (mode === "title") {
-        for (const title of ["Open", "feat", "settings", "fix", "billing"]) {
-          await page.locator(".group-label").getByText(title, { exact: true }).first().waitFor();
+      await page.locator(".grouping-toolbar").waitFor();
+      await page.locator(".group-label").getByText("Pinned", { exact: true }).waitFor();
+      if (mode !== "manual") {
+        for (const title of mode === "feature" ? ["settings", "billing"] : ["Features", "Fixes"]) {
+          await page.locator(".group-label").getByText(title, { exact: true }).waitFor();
         }
         return;
       }
-      await page.locator(".grouping-toolbar").waitFor();
       const row = page.locator(".queue-group").filter({ has: page.locator(".group-label").getByText("Ungrouped", { exact: true }) }).locator("a.row:not(.stack-child)").first();
       await row.hover();
       const href = await row.getAttribute("href");
@@ -98,10 +99,8 @@ const NESTED_TITLES = [
   "feat(billing): Add workspace invoices",
 ];
 
-// Title prefixes nest under Open by type, then each `/` scope segment, with lone PRs below the top level
-// listed in their parent group; `collapsed` also folds feat › outlook › send and then all of
-// feat › outlook from their headers and checks that the counts,
-// rows, keyboard cursor, and persistence follow.
+// Feature scopes nest on `/`; `collapsed` also folds `outlook/send` and then all of `outlook` from
+// their headers and checks that the counts, rows, keyboard cursor, and persistence follow.
 export function nestedGroupingScenarios() {
   return ["nested", "collapsed"].map((mode) => ({
     name: `inbox-grouping-${mode}`,
@@ -113,7 +112,7 @@ export function nestedGroupingScenarios() {
         method: "PUT", headers: { "content-type": "application/json" },
         body: JSON.stringify({ pr_grouping: prGrouping }),
       });
-      await put({ mode: "title", groups: previous.pr_grouping.groups });
+      await put({ mode: "feature", groups: previous.pr_grouping.groups });
       return () => put(previous.pr_grouping);
     },
     beforeGoto: async (page) => {
@@ -129,18 +128,18 @@ export function nestedGroupingScenarios() {
         const seed = data.prs[0];
         data.prs = NESTED_TITLES.map((title, index) => ({ ...seed, number: 600 + index, title,
           baseRef: "main", headRef: `nested-${index}`, rank: null, labels: [], readyForReview: false,
-          approvedForSafeMerge: false, autoMergeEnabled: false, mergeFailed: false, isDraft: false }));
+          approvedForSafeMerge: false, mergeFailed: false, isDraft: false }));
         await route.fulfill({ response, json: data });
       });
     },
     interact: async (page) => {
       if (mode !== "collapsed") return;
-      const header = (label) => page.locator(".group-toggle").filter({ has: page.getByText(label, { exact: true }) }).first();
+      const header = (label) => page.locator(".group-toggle").filter({ has: page.getByText(label, { exact: true }) });
       await page.keyboard.press("j");
       await page.keyboard.press("j");
       await header("send").click();
-      await page.locator(`a[href$="/603"]`).waitFor({ state: "hidden" });
-      if (!(await page.locator(".row.selected").getAttribute("href")).endsWith("/602")) throw new Error("Collapsing did not move the cursor to the next listed row");
+      await page.locator(`a[href$="/602"]`).waitFor({ state: "hidden" });
+      if (!(await page.locator(".row.selected").getAttribute("href")).endsWith("/604")) throw new Error("Collapsing did not move the cursor to the next listed row");
       await page.reload();
       await page.locator(".inbox-layout .queue-group").first().waitFor();
       if (await page.locator(`a[href$="/601"]`).count()) throw new Error("Collapsed subgroup did not persist");
@@ -154,8 +153,8 @@ export function nestedGroupingScenarios() {
         node.querySelectorAll("a.row").length,
       ].join(":")));
       const expected = mode === "nested"
-        ? ["Open 6:0:0", "feat 4:1:1", "outlook 3:2:1", "send 2:3:2", "fix 2:1:2"]
-        : ["Open 6:0:0", "feat 4:1:1", "outlook 3:2:0", "fix 2:1:2"];
+        ? ["billing 1:0:1", "outlook 4:0:1", "send 3:1:2", "queue 1:2:1", "outlook-calendar 1:0:1"]
+        : ["billing 1:0:1", "outlook 4:0:0", "outlook-calendar 1:0:1"];
       if (sections.join("|") !== expected.join("|")) throw new Error(`Unexpected nested sections: ${sections.join("|")}`);
       const overflow = await page.evaluate(() => document.documentElement.scrollWidth > innerWidth);
       if (overflow) throw new Error("Nested groups overflow the viewport");

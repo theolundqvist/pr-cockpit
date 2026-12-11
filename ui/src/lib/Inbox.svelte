@@ -9,7 +9,7 @@
 <script>
   import KitchenNotifications from "./KitchenNotifications.svelte";
   import { cookingStage, isBurnt } from "../../../shared/cookingStage.js";
-  import { groupRoot, inboxGroupId, inboxGroups, prStack } from "./inboxGroups.js";
+  import { inboxGroupId, inboxGroups, prStack, prState, topUnit as topUnitOf } from "./inboxGroups.js";
   import { coalescedRefresh } from "./coalescedRefresh.js";
   import { normalizePrGrouping, orderQueueUnits, planGroupDrop } from "../../../shared/prGrouping.ts";
   import { assignments, assignPr, syncAssignments, onAssignmentStorage } from "./prAssignments.svelte.js";
@@ -71,16 +71,23 @@
   }
 
   let keybindAgents = $derived(prefs.agents.filter((a) => a.trigger === "keybind" && a.enabled && a.keybind));
-  // Collapsed section ids.
+  // Collapsed section ids; Cooking's former Show/Hide preference carries over once.
   function storedCollapsedGroups() {
     const ids = new Set();
     try {
       for (const id of JSON.parse(localStorage.getItem("cockpit:collapsed-groups") ?? "[]")) if (typeof id === "string") ids.add(id);
     } catch {}
+    if (localStorage.getItem("cockpit:cooking-hidden") === "true") {
+      ids.add("cooking");
+      localStorage.setItem("cockpit:collapsed-groups", JSON.stringify([...ids]));
+    }
+    localStorage.removeItem("cockpit:cooking-hidden");
     return ids;
   }
   let collapsedGroups = $state(storedCollapsedGroups());
   let cookingActive = $derived(prefs.cookingSectionEnabled && view === "open");
+  // The opt-in Merging / Ready / Open layout: Kitchen, failed merges, and pins show on the row there.
+  let statesLayout = $derived(prefs.prGrouping.mode === "states" && view === "open");
   // Collapsing hides a section's rows and every nested subsection; the cursor stays on its row when
   // that row remains listed, else moves to the nearest row after it.
   function toggleGroup(id) {
@@ -267,22 +274,22 @@
     });
   }
 
-  async function clearReady(pr) {
-    try {
-      await clearReviewHandoff(pr.repo, pr.number);
-      showFlash(`Cleared marked ready on #${pr.number}.`);
-    } catch (error) {
-      showFlash(`Couldn't clear marked ready on #${pr.number}: ${error instanceof Error ? error.message : String(error)}`);
-    }
-    await loadInbox();
-  }
-
   async function clearMerging(pr) {
     try {
       await clearMergingMark(pr.repo, pr.number);
       showFlash(`Cleared the merging mark on #${pr.number}.`);
     } catch (error) {
       showFlash(`Couldn't clear the merging mark on #${pr.number}: ${error instanceof Error ? error.message : String(error)}`);
+    }
+    await loadInbox();
+  }
+
+  async function clearReady(pr) {
+    try {
+      await clearReviewHandoff(pr.repo, pr.number);
+      showFlash(`Cleared marked ready on #${pr.number}.`);
+    } catch (error) {
+      showFlash(`Couldn't clear marked ready on #${pr.number}: ${error instanceof Error ? error.message : String(error)}`);
     }
     await loadInbox();
   }
@@ -343,7 +350,7 @@
   let viewOptionsOpen = $state(false);
   let viewOptionsButton;
   let activeViewOptions = $derived(Number(selectedRepos.length > 0) + Number(authorFilter !== "all") + Number(hideDrafts));
-  let changedViewOptions = $derived(activeViewOptions + (prefs.queueTimeControlsEnabled ? Number(openedRange !== "all") + Number(timeOrder !== "queue") + Number(view === "open" && prefs.prGrouping.mode !== "title") : 0));
+  let changedViewOptions = $derived(activeViewOptions + (prefs.queueTimeControlsEnabled ? Number(openedRange !== "all") + Number(timeOrder !== "queue") + Number(view === "open" && prefs.prGrouping.mode !== "status") : 0));
   function storedPeopleFilter() {
     try {
       const stored = JSON.parse(localStorage.getItem("cockpit:queue-people") ?? "{}");
@@ -794,8 +801,11 @@
 
   let stack = $derived(prStack(filteredPrs));
 
+  // In the states layout a stack follows its root only within the root's own state.
   function topUnit(pr) {
-    return groupRoot(pr, groupOptions);
+    if (!statesLayout) return topUnitOf(stack, pr);
+    const state = prState(pr, groupOptions);
+    return topUnitOf(stack, pr, (parent) => prState(parent, groupOptions) === state);
   }
 
   $effect(() => {
@@ -809,12 +819,14 @@
     stack,
     grouping: prefs.prGrouping,
     assignments: assignments.values,
+    viewerLogin,
+    cooking: cookingActive,
     readyReview: view === "open",
     safeMergeApproval: prefs.safeMergeApprovalEnabled,
   });
 
-  // A PR's section as listed: a lone PR may sit in its parent group, so membership comes from the sections,
-  // not the PR's own category. `groupId` reads the layout without drag reveals, which depend on it.
+  // A PR's section as listed: the states layout may list a lone PR in its parent group, so membership
+  // comes from the sections. `groupId` reads the layout without drag reveals, which depend on it.
   const sectionIds = (list) => new Map(list.flatMap((group) => group.items.flatMap((item) => item.pr ? [[prKey(item.pr), group.id]] : [])));
   function groupId(pr) {
     return baseSectionOf.get(prKey(pr)) ?? inboxGroupId(pr, groupOptions);
@@ -831,7 +843,7 @@
     } else select.value = assignments.values[prKey(topUnit(pr))] ?? "";
   }
 
-  // An active drag also shows the empty sections it could land in; title groups offer only paths that
+  // An active drag also shows the empty sections it could land in; feature mode offers only scopes that
   // already exist, plus Other.
   let baseGroups = $derived(inboxGroups(filteredPrs, { ...groupOptions, listOrder }));
   let baseSectionOf = $derived(sectionIds(baseGroups));
@@ -908,7 +920,7 @@
 
   // Section moves change only authoritative state: nothing is drawn in the destination until the
   // server confirms it, and a queued rename reaches the new group only once GitHub accepts the title.
-  async function applyGroupMove(pr, plan) {
+  async function applyGroupMove(pr, plan, position = null) {
     const key = prKey(pr);
     if (rankBusy.has(key)) return;
     rankBusy.add(key);
@@ -918,6 +930,7 @@
       else if (plan.approve === false) await setMergeApproval(pr.repo, pr.number, false);
       if (plan.assignment !== undefined && !assignPr(prKey(topUnit(pr)), plan.assignment)) return;
       if (plan.approve === true) await setMergeApproval(pr.repo, pr.number, true);
+      if (plan.pin !== undefined) await reorderPr(pr.repo, pr.number, plan.pin ? (position ?? nextPinRank()) : null);
     } catch (error) {
       showFlash(`Couldn't update #${pr.number}: ${error instanceof Error ? error.message : String(error)}`);
     } finally {
@@ -1060,12 +1073,13 @@
   // Cross-section drops exist only while group dragging is on, for the dragged row's own section.
   function dropPlan(key, target) {
     const pr = prefs.groupDragEnabled && key ? prs.find((p) => prKey(p) === key) : null;
-    if (!pr) return null;
+    if (!pr || [target, groupId(pr)].some((id) => id === "cooking" || id === "burnt" || id === "ready-review")) return null;
     const plan = planGroupDrop({
       from: groupId(pr),
       to: target,
       title: pr.title,
       mode: prefs.prGrouping.mode,
+      pinned: pr.rank != null,
       approved: isApproved(pr),
       mergingHeld: pr.autoMergeEnabled === true || pr.markedMerging === true,
       approvalEnabled: prefs.safeMergeApprovalEnabled,
@@ -1078,6 +1092,7 @@
   function describeDrop(plan) {
     const parts = [];
     if (plan.approve !== undefined) parts.push(plan.approve ? "Approve for safe merge" : "Revoke safe-merge approval");
+    if (plan.pin !== undefined) parts.push(plan.pin ? "Pin" : "Unpin");
     if (plan.assignment !== undefined) parts.push(plan.assignment === null ? "Ungroup" : "Assign group");
     if (plan.title) parts.push(`Rename on GitHub to “${plan.title}”`);
     return parts.join(" · ");
@@ -1103,8 +1118,9 @@
   function onDragOverRow(e, pr) {
     if (!dragKey || prKey(pr) === dragKey) return;
     const target = listedGroupId(pr);
+    // Approved and ready-for-review rows have no order of their own, and ranking one there would silently pin it.
     const plan = target === dragGroupId ? null : dropPlan(dragKey, target);
-    if (target !== dragGroupId && prefs.groupDragEnabled && !plan) return;
+    if (target === dragGroupId ? target === "approved" || target === "ready-review" : prefs.groupDragEnabled && !plan) return;
     e.preventDefault();
     const r = e.currentTarget.getBoundingClientRect();
     const before = e.clientY - r.top < r.height / 2;
@@ -1146,10 +1162,10 @@
     if (!dragged) {
       const plan = dropPlan(draggedKey, group.id);
       const pr = prs.find((p) => prKey(p) === draggedKey);
-      if (plan && pr) applyGroupMove(pr, plan);
+      if (plan && pr) applyGroupMove(pr, plan, plan.pin && j >= 0 ? rankAt(group, pr, before ? j : j + 1) : null);
       return;
     }
-    if (j < 0) return;
+    if (j < 0 || group.id === "approved" || group.id === "ready-review") return;
     dropAt(dragged, group, before ? j : j + 1);
   }
 
@@ -1570,8 +1586,11 @@
             <label class="time-field">
               <span class="time-field-label">Grouping</span>
               <select aria-label="Grouping" class="time-select" value={prefs.prGrouping.mode} disabled={groupingSaving} onchange={(event) => chooseGrouping(event.currentTarget.value, event.currentTarget)}>
-                <option value="title">Title prefix</option>
+                <option value="status">Status</option>
+                <option value="feature">Feature area</option>
+                <option value="type">PR type</option>
                 <option value="manual">Manual</option>
+                <option value="states">Merging / Ready / Open by title</option>
               </select>
             </label>
           {/if}
@@ -1636,12 +1655,12 @@
         <div role="alert">Whiteboard could not load: {whiteboardLoadError} <button onclick={() => location.reload()}>Reload</button></div>
       {:else}<div role="status">Loading whiteboard…</div>{/if}
     {:else}
-    {#if view === "open" && prefs.prGrouping.mode === "manual"}
+    {#if view === "open" && (prefs.prGrouping.mode === "manual" || (!prefs.queueTimeControlsEnabled && prefs.prGrouping.mode !== "status"))}
       <div class="grouping-toolbar">
         {#if !prefs.queueTimeControlsEnabled}
-          <a href="#/settings/general">Grouping: Manual</a>
+          <a href="#/settings/general">Grouping: {prefs.prGrouping.mode === "manual" ? "Manual" : prefs.prGrouping.mode === "feature" ? "Feature area" : "PR type"}</a>
         {/if}
-        {#if ordered[selected] && !isArchived(ordered[selected])}
+        {#if prefs.prGrouping.mode === "manual" && ordered[selected] && !isArchived(ordered[selected])}
           {@const target = ordered[selected]}
           {@const root = topUnit(target)}
           {@const assignment = assignments.values[prKey(root)]}
@@ -1719,7 +1738,9 @@
       <PrRow
         {pr}
         cooking={cookingActive ? cookingStage(pr) : null}
-        burnt={cookingActive && isBurnt(pr)}
+        burnt={statesLayout && cookingActive && isBurnt(pr)}
+        mergeFailedChip={statesLayout && pr.mergeFailed === true}
+        mergingChip={!statesLayout && pr.markedMerging === true}
         status={classify(pr, viewerLogin)}
         href={`#/pr/${pr.repo}/${pr.number}`}
         {editing}
@@ -1734,7 +1755,7 @@
         dropAfter={dropHint?.key === prKey(pr) && !dropHint.before}
         descriptionChanged={viewedDescription && viewedDescription !== pr.descriptionDigest}
         oncontextmenu={(event) => openContextMenu(event, pr)}
-        draggable={!titleEditor && !stacked && !isArchived(pr)}
+        draggable={!titleEditor && !stacked && !isArchived(pr) && !(cookingActive && !statesLayout && cookingStage(pr))}
         ondragstart={(e) => onDragStart(e, pr)}
         ondragend={onDragEnd}
         ondragover={(e) => onDragOverRow(e, pr)}
@@ -1748,7 +1769,7 @@
     {/snippet}
 
     {#snippet groupBody(group)}
-      {#if dragGroupId === group.id && group.unrankedCount === 0}
+      {#if dragGroupId === group.id && group.unrankedCount === 0 && group.id !== "approved"}
         <div
           class="unrank-zone"
           class:drop-active={dropHint?.key === "unrank:" + group.id}
@@ -1765,20 +1786,22 @@
       {/if}
       {#each group.items as item (item.divider ? group.id + ":div" : prKey(item.pr))}
         {#if item.divider}
-          <div
-            class="rank-divider"
-            class:drop-active={dropHint?.key === "div:" + group.id}
-            role="separator"
-            ondragover={(e) => {
-              if (dragKey) {
-                e.preventDefault();
-                dropHint = { key: "div:" + group.id, before: false };
-              }
-            }}
-            ondrop={(e) => onDropDivider(e, group)}
-          >
-            <span class="rank-divider-label">Pinned</span>
-          </div>
+          {#if group.id !== "pinned" && group.id !== "merge-failed" && group.id !== "approved" && group.id !== "burnt"}
+            <div
+              class="rank-divider"
+              class:drop-active={dropHint?.key === "div:" + group.id}
+              role="separator"
+              ondragover={(e) => {
+                if (dragKey) {
+                  e.preventDefault();
+                  dropHint = { key: "div:" + group.id, before: false };
+                }
+              }}
+              ondrop={(e) => onDropDivider(e, group)}
+            >
+              <span class="rank-divider-label">Pinned</span>
+            </div>
+          {/if}
         {:else}
           {@render row(item.pr, item.stacked)}
         {/if}
@@ -1902,9 +1925,9 @@
 
           {#each groups as group (group.id)}
             {@const collapsed = groupCollapsed(group)}
-            {@const bodyId = `group-prs-${group.id}`}
+            {@const bodyId = group.id === "cooking" ? "cooking-prs" : `group-prs-${group.id}`}
             {#if !groupUnderCollapsed(group)}
-              <section class="queue-group" class:subgroup={group.depth > 0} class:state-section={group.depth === 0} data-state={group.depth === 0 ? group.id : undefined} class:collapsed style:--depth={group.depth}>
+              <section class="queue-group" class:subgroup={group.depth > 0} class:state-section={statesLayout && group.depth === 0} data-state={statesLayout && group.depth === 0 ? group.id : undefined} class:collapsed style:--depth={group.depth}>
                 <div
                   class="group-label"
                   class:drop-active={dropHint?.key === "header:" + group.id}
@@ -1912,12 +1935,22 @@
                   ondragover={(e) => onDragOverGroup(e, group)}
                   ondrop={(e) => onDropGroup(e, group)}
                 >
-                  <button class="group-toggle" type="button" aria-expanded={!collapsed} aria-controls={collapsed ? undefined : bodyId} title={group.title} data-event="inbox.group-collapse" onclick={() => toggleGroup(group.id)}>
-                    <span class="group-chevron" aria-hidden="true"></span>
-                    <span>{group.label}</span>
-                  </button>
+                  {#if group.id === "cooking"}
+                    <button class="cooking-toggle" aria-expanded={!collapsed} aria-controls={bodyId} onclick={() => toggleGroup(group.id)}>
+                      <span class="cooking-indicator" aria-hidden="true"></span>
+                      <span>{group.title}</span>
+                      <span class="group-count">{group.total}</span>
+                      <span class="cooking-description">Kitchen labels</span>
+                      <span class="cooking-action">{collapsed ? "Show" : "Hide"} <span aria-hidden="true">{collapsed ? "▸" : "▾"}</span></span>
+                    </button>
+                  {:else}
+                    <button class="group-toggle" type="button" aria-expanded={!collapsed} aria-controls={collapsed ? undefined : bodyId} title={group.title} data-event="inbox.group-collapse" onclick={() => toggleGroup(group.id)}>
+                      <span class="group-chevron" aria-hidden="true"></span>
+                      <span>{group.label}</span>
+                    </button>
+                  {/if}
                   {#if dropHint?.plan && dropHint.target === group.id}<span class="drop-preview">{describeDrop(dropHint.plan)}</span>{/if}
-                  <span class="group-count">{group.total}</span>
+                  {#if group.id !== "cooking"}<span class="group-count">{group.total}</span>{/if}
                 </div>
                 {#if !collapsed}
                   <div class="group-body" id={bodyId}>{@render groupBody(group)}</div>
@@ -2055,6 +2088,12 @@
 {/if}
 
 <style>
+  .cooking-toggle { display: flex; align-items: center; gap: 9px; width: 100%; padding: 8px 0; border: 0; background: transparent; color: inherit; font: inherit; text-align: left; cursor: pointer; }
+  .cooking-toggle:focus-visible { outline: 2px solid var(--accent); outline-offset: 4px; border-radius: 4px; }
+  .cooking-indicator { width: 7px; height: 7px; border-radius: 50%; background: #d99a39; flex-shrink: 0; }
+  .cooking-description { font-weight: 400; text-transform: none; letter-spacing: normal; opacity: .65; }
+  .cooking-action { margin-left: auto; text-transform: none; letter-spacing: normal; }
+  @media (max-width: 700px) { .cooking-description { display: none; } }
   /* The chevron sits in the header's left padding so an expanded section keeps its usual look. */
   .group-toggle { display: flex; align-items: center; gap: 4px; min-width: 0; margin-left: -14px; padding: 0; border: 0; background: transparent; color: inherit; font: inherit; letter-spacing: inherit; text-transform: inherit; text-align: left; cursor: pointer; }
   .group-toggle:focus-visible { outline: 2px solid var(--accent); outline-offset: 3px; border-radius: 4px; }

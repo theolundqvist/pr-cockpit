@@ -73,13 +73,17 @@
       stack: prStack(prs),
       grouping: prefs.prGrouping,
       assignments: assignments.values,
+      viewerLogin,
+      cooking: prefs.cookingSectionEnabled,
       readyReview: true,
       safeMergeApproval: prefs.safeMergeApprovalEnabled,
       listOrder: "queue",
-    }).flatMap(({ id, title, items }) => {
-      const rows = items.filter((item) => item.pr);
-      return rows.length ? [{ id, title, entries: rows.map(({ pr, stacked }) => ({ key: keyOf.get(pr), pr, stacked })) }] : [];
-    });
+    }).map(({ id, title, items }) => ({
+      id,
+      title,
+      entries: items.filter((item) => item.pr).map(({ pr, stacked }) => ({ key: keyOf.get(pr), pr, stacked })),
+    // The states layout's Merging / Ready / Open headers and their ancestor groups hold no rows of their own.
+    })).filter((section) => prefs.prGrouping.mode !== "states" || section.entries.length > 0);
   }
 
   $effect(() => {

@@ -8,13 +8,16 @@
 
   // The inbox's PR row. Views without the queue's selection, drag and rename state pass only the PR, its status and a link.
   // `compact` keeps the title, lifecycle, number, repo and Kitchen state for narrow overlays; `burnt` marks a Kitchen
-  // order that needs intervention, which `cooking` never represents.
+  // order that needs intervention, which `cooking` never represents. `mergeFailedChip` and `mergingChip` mark a failed
+  // merge or an agent's merging mark on rows whose layout has no section for them.
   let {
     pr,
     status,
     href,
     cooking = null,
     burnt = false,
+    mergeFailedChip = false,
+    mergingChip = false,
     compact = false,
     age = undefined,
     ageTitle = undefined,
@@ -123,7 +126,10 @@
         {#if compact && pr.rank != null}
           <span class="badge" title="Pinned until merged or archived">Pinned</span>
         {/if}
-        {#if pr.mergeFailed}
+        {#if mergingChip}
+          <span class="merging-mark" title="An agent marked this PR merging: Theo approved it">Merging</span>
+        {/if}
+        {#if mergeFailedChip}
           <span class="merge-failed" title="The last merge attempt failed">Merge failed</span>
         {/if}
         {#if burnt}
@@ -185,8 +191,9 @@
   .kitchen-duration { flex-shrink: 0; color: var(--text-dim); }
   .cooking-stage { display: inline-flex; align-items: center; gap: 5px; color: var(--text); border: 1px solid color-mix(in srgb, #d99a39 45%, transparent); background: color-mix(in srgb, #d99a39 10%, transparent); border-radius: 4px; padding: 1px 5px; }
   .cooking-indicator { width: 7px; height: 7px; border-radius: 50%; background: #d99a39; flex-shrink: 0; }
-  .cooking-stage.burnt { color: var(--fail); border-color: color-mix(in srgb, var(--fail) 45%, transparent); background: var(--fail-bg); }
   .merge-failed { display: inline-flex; align-items: center; color: var(--fail); border: 1px solid color-mix(in srgb, var(--fail) 45%, transparent); background: var(--fail-bg); border-radius: 4px; padding: 1px 5px; }
+  .merging-mark { display: inline-flex; align-items: center; color: var(--merged); border: 1px solid color-mix(in srgb, var(--merged) 45%, transparent); background: var(--merged-bg); border-radius: 4px; padding: 1px 5px; }
+  .cooking-stage.burnt { color: var(--fail); border-color: color-mix(in srgb, var(--fail) 45%, transparent); background: var(--fail-bg); }
   .archived-row {
     opacity: 0.5;
   }
