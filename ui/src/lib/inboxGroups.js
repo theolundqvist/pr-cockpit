@@ -206,7 +206,6 @@ function titleCategories(categories) {
     category: TITLE + segments.join("/"),
     path: segments,
     title: segments.length > 1 ? `${segments[0]}(${segments.slice(1).join("/")})` : segments[0],
-    label: segments.at(-1),
     parents: segments.slice(0, -1).map((_, i) => TITLE + segments.slice(0, i + 1).join("/")),
   }));
 }
@@ -227,12 +226,6 @@ function stateGroupId(pr, options) {
 
 // The states layout's sections, shaped like inboxGroups'. Merging, Ready, and Open head the list in that
 // order at depth 0; under each, title groups nest by type and then each scope segment, with Other last.
-// Burnt, Cooking, failed merges, and pins show on the row instead of splitting the list. To spend as few
-// rows as possible while staying grouped, a group whose only content is one subgroup merges with it into
-// one header (`prototype(feat/meetings/live-assistant)` at the top, `send/ios` below a type), and then a
-// nested group holding a single PR and nothing else hands the PR to its parent group, whose rows' own
-// titles still name the scope. `label` is the header text, and a revealed empty section is never folded
-// or merged away so a drag can land on it.
 function stateGroups(prs, options) {
   const { stack, listOrder, reveal = () => false } = options;
   const buckets = new Map();
@@ -244,7 +237,7 @@ function stateGroups(prs, options) {
   // Every state offers the same groups, so a drag can reveal its destination in another state.
   const categories = [
     ...titleCategories(new Set([...buckets.keys()].map((id) => id.slice(id.indexOf(":") + 1)).filter((category) => category.startsWith(TITLE)))),
-    { category: "other", title: "Other", label: "Other", path: ["Other"], parents: [] },
+    { category: "other", title: "Other", path: ["Other"], parents: [] },
   ];
   const sortUnits = (units) => sortPrs(orderQueueUnits(units), listOrder);
   const prune = (node) => {
@@ -264,11 +257,7 @@ function stateGroups(prs, options) {
   };
   const compress = (node) => {
     node.children = node.children.map((child) => {
-      while (child.rows.length === 0 && child.children.length === 1 && !child.revealed) {
-        const [only] = child.children;
-        only.segments = [...child.segments, ...only.segments];
-        child = only;
-      }
+      while (child.rows.length === 0 && child.children.length === 1 && !child.revealed) child = child.children[0];
       compress(child);
       return child;
     });
@@ -276,19 +265,15 @@ function stateGroups(prs, options) {
   const total = (node) => node.rows.length + node.children.reduce((sum, child) => sum + total(child), 0);
   const sections = [];
   const emit = (node, ancestors) => {
-    const { segments } = node;
-    const label = segments.length === 1 ? segments[0]
-      : ancestors.length === 1 ? `${segments[0]}(${segments.slice(1).join("/")})`
-      : segments.join("/");
-    sections.push({ id: node.id, title: node.title, label, path: node.path, depth: ancestors.length, ancestors, total: total(node), ...orderGroup(stack, node.rows, sortUnits) });
+    sections.push({ id: node.id, title: node.title, path: node.path, depth: ancestors.length, ancestors, total: total(node), ...orderGroup(stack, node.rows, sortUnits) });
     for (const child of node.children) emit(child, [...ancestors, node.id]);
   };
   for (const [state, stateTitle] of STATES) {
-    const root = { id: state, title: stateTitle, segments: [stateTitle], rows: [], children: [], revealed: reveal(state) };
+    const root = { id: state, title: stateTitle, rows: [], children: [], revealed: reveal(state) };
     const nodes = new Map();
-    for (const { category, title, label, path, parents } of categories) {
+    for (const { category, title, path, parents } of categories) {
       const id = `${state}:${category}`;
-      const node = { id, title: `${stateTitle} · ${title}`, path, segments: [label], rows: [...(buckets.get(id) ?? [])], children: [], revealed: reveal(id) };
+      const node = { id, title: `${stateTitle} · ${title}`, path, rows: [...(buckets.get(id) ?? [])], children: [], revealed: reveal(id) };
       nodes.set(category, node);
       (parents.length ? nodes.get(parents.at(-1)) : root).children.push(node);
     }

@@ -159,7 +159,7 @@ test("states layout: Kitchen labels, pins, and failed merges stay in the PR's ow
   expect(stateGroupsOf([{ ...prs[2], markedMerging: true }], { safeMergeApproval: false })).toEqual([["merging", []], ["merging:title:fix", [3]]]);
 });
 
-test("states layout: one-child chains merge into a title-syntax header, and lone PRs below the top join their parent", () => {
+test("states layout: folded chains keep the full title path and lone PRs below the top join their parent", () => {
   const prs = [
     pr(1, "prototype(feat/meetings/live-assistant): Listen"),
     pr(2, "feat(outlook/send): Retry"),
@@ -169,15 +169,13 @@ test("states layout: one-child chains merge into a title-syntax header, and lone
     pr(6, "feat(gmail/labels): Sync"),
   ];
   const sections = stateSectionsOf(prs);
-  expect(sections.find((group) => group.label === "queue").path).toEqual(["feat", "outlook", "send", "queue"]);
-  expect(sections.find((group) => group.label.startsWith("prototype(")).path).toEqual(["prototype", "feat", "meetings", "live-assistant"]);
-  expect(sections.map((group) => [group.id, group.label, group.depth, group.total, group.items.filter((item) => item.pr).map((item) => item.pr.number)])).toEqual([
+  expect(sections.map((group) => [group.id, group.path ?? group.title, group.depth, group.total, group.items.filter((item) => item.pr).map((item) => item.pr.number)])).toEqual([
     ["open", "Open", 0, 6, []],
-    ["open:title:feat", "feat", 1, 5, []],
-    ["open:title:feat/gmail", "gmail", 2, 2, [5, 6]],
-    ["open:title:feat/outlook/send", "outlook/send", 2, 3, [2]],
-    ["open:title:feat/outlook/send/queue", "queue", 3, 2, [3, 4]],
-    ["open:title:prototype/feat/meetings/live-assistant", "prototype(feat/meetings/live-assistant)", 1, 1, [1]],
+    ["open:title:feat", ["feat"], 1, 5, []],
+    ["open:title:feat/gmail", ["feat", "gmail"], 2, 2, [5, 6]],
+    ["open:title:feat/outlook/send", ["feat", "outlook", "send"], 2, 3, [2]],
+    ["open:title:feat/outlook/send/queue", ["feat", "outlook", "send", "queue"], 3, 2, [3, 4]],
+    ["open:title:prototype/feat/meetings/live-assistant", ["prototype", "feat", "meetings", "live-assistant"], 1, 1, [1]],
   ]);
   const queue = sections.find((group) => group.id === "open:title:feat/outlook/send/queue");
   expect(queue.title).toBe("Open · feat(outlook/send/queue)");

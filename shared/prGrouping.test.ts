@@ -184,12 +184,3 @@ test("states mode: drops never fake a handoff, a merging mark, auto-merge, or a 
   expect(planGroupDrop({ ...stateDrop, from: "open:title:fix/send", to: "merging", approvalEnabled: false })).toBeNull();
   expect(planGroupDrop({ ...stateDrop, from: "open:title:fix/send", to: "open:other" })).toBeNull();
 });
-
-test("only opted-in states profiles retain a subgroup card preview", () => {
-  for (const variant of ["current", "c1", "c2", "c3"]) {
-    expect(normalizePrGrouping({ mode: "states", variant }).variant).toBe(variant);
-    expect(normalizePrGrouping({ mode: "status", variant })).not.toHaveProperty("variant");
-  }
-  expect(normalizePrGrouping({ mode: "states" })).not.toHaveProperty("variant");
-  expect(normalizePrGrouping({ mode: "states", variant: "z" })).not.toHaveProperty("variant");
-});

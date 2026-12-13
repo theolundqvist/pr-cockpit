@@ -674,7 +674,7 @@
           {:else if grouping.mode === "feature"}
             <span class="hint field-wide">Uses the title scope, such as settings in feat(settings):. Titles without a scope appear in Other. Drafts sort last in each group.</span>
           {:else if grouping.mode === "states"}
-            <span class="hint field-wide">Merging, Ready, and Open head the queue with bold headers; inside each, PRs nest by the text before the parentheses, then each / segment, and single-child chains share one header such as prototype(feat/meetings). Burnt, Kitchen stages, failed merges, and pins show on the row.</span>
+            <span class="hint field-wide">Merging, Ready, and Open each group PRs into cards by title prefix. A title like prototype(feat/meetings) appears under prototype › feat › meetings. Burnt, Kitchen stages, failed merges, and pins show on the row.</span>
           {:else if grouping.mode === "type"}
             <span class="hint field-wide">Uses title prefixes such as feat:, fix:, and refactor:. Titles without a recognized prefix appear in Other.</span>
           {/if}
