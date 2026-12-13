@@ -1,12 +1,13 @@
 # PR Cockpit
 
-**PRs open in about 20 ms**, compared with [1.4 seconds on GitHub](docs/BENCHMARKS.md#open-a-pr) (median).
-
-Review GitHub pull requests on macOS and Linux. Diffs, checks and comments load from a local cache. Reviews and merges go straight to GitHub.
+Review GitHub pull requests on macOS and Linux. **PRs open in about 20 ms** from the local cache, [versus 1.4 seconds on GitHub](docs/BENCHMARKS.md#open-a-pr) (median).
 
 [Install](#install) · [Keyboard shortcuts](REFERENCE.md#shortcuts) · [CLI](REFERENCE.md#cli) · [Website](https://prcockpit.com/)
 
-![Press X to hide five test files and see the one-line fix in a GraphQL pull request](docs/screenshots/landing-hide-tests.gif)
+<picture>
+  <source media="(prefers-reduced-motion: reduce)" srcset=".github/review-still.webp">
+  <img src=".github/review.webp" alt="PR Cockpit: open a pull request, switch to Files and fold three tests to see the one-character fix in an audio loop.">
+</picture>
 
 ## Install
 
@@ -18,7 +19,7 @@ curl -fsSL https://raw.githubusercontent.com/theolundqvist/pr-cockpit/main/scrip
 
 [Read the installer](scripts/bootstrap) · [Requirements](REFERENCE.md#setup) · [Updates and removal](REFERENCE.md#updates-and-settings)
 
-Connect GitHub, choose a repository and open a PR. Press <kbd>d</kbd> for the diff, <kbd>x</kbd> to hide tests and generated files, or <kbd>?</kbd> for shortcuts.
+Connect GitHub and pick a repository. Press <kbd>j</kbd> to move down, <kbd>Enter</kbd> to open a PR, <kbd>d</kbd> for the diff and <kbd>x</kbd> to cycle file filters.
 
 ## Usage statistics
 
