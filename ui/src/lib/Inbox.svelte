@@ -1966,14 +1966,19 @@
                       <span class="cooking-action">{collapsed ? "Show" : "Hide"} <span aria-hidden="true">{collapsed ? "▸" : "▾"}</span></span>
                     </button>
                   {:else}
-                    <button class="group-toggle" type="button" aria-expanded={!collapsed} aria-controls={collapsed ? undefined : bodyId} title={group.title} data-event="inbox.group-collapse" onclick={() => toggleGroup(group.id)}>
+                    <button class="group-toggle" type="button" aria-expanded={!collapsed} aria-controls={collapsed ? undefined : bodyId} aria-label={subgroupVariant ? `${group.title}, ${group.total} pull request${group.total === 1 ? "" : "s"}` : undefined} title={group.title} data-event="inbox.group-collapse" onclick={() => toggleGroup(group.id)}>
                       <span class="group-chevron" aria-hidden="true"></span>
                       {#if subgroupVariant && group.path}
                         <span class="group-name">
-                          {#each group.path as part, index}
-                            {#if index}<span class="path-separator" aria-hidden="true"></span>{/if}
-                            <span class="path-part">{part}</span>
-                          {/each}
+                          {#if group.path.length > 1}
+                            <span class="path-parents">
+                              {#each group.path as segment, i}
+                                {#if i === 0}<span class="group-kind">{segment}</span>{:else if i < group.path.length - 1}<span class="path-separator"></span>{segment}{/if}
+                              {/each}
+                            </span>
+                            <span class="path-separator"></span>
+                          {/if}
+                          <span class="path-leaf" class:group-kind={group.path.length === 1}>{group.path.at(-1)}</span>
                         </span>
                       {:else}
                         <span>{group.label}</span>
@@ -3329,7 +3334,7 @@
     --card-bg: var(--panel);
     --card-rule: color-mix(in srgb, var(--border) 68%, var(--card-bg));
   }
-  [data-cards] .state-section { margin: 24px 0 0; }
+  [data-cards] .state-section { margin: 20px 0 0; }
   [data-cards] .state-section:first-child { margin-top: 0; }
   [data-cards] .state-section > .group-label {
     min-height: 0;
@@ -3409,20 +3414,21 @@
     display: flex;
     min-width: 0;
     align-items: center;
-    gap: 8px;
     line-height: 18px;
-    overflow: hidden;
-  }
-  .path-part {
     white-space: nowrap;
+  }
+  .path-parents, .path-leaf {
     overflow: hidden;
     text-overflow: ellipsis;
   }
-  .path-part:not(:last-child) { color: var(--text-dim); font-weight: 500; }
-  .path-part:last-child { flex-shrink: 0; max-width: 100%; }
+  .path-parents { color: var(--text-dim); font-weight: 500; }
+  .path-parents ~ .path-leaf { flex-shrink: 0; max-width: 75%; }
   .path-separator {
+    display: inline-block;
     width: 5px;
     height: 5px;
+    margin: 0 9px 0 7px;
+    vertical-align: 0.15em;
     flex: none;
     border: solid var(--text-faint);
     border-width: 1px 1px 0 0;
@@ -3436,22 +3442,26 @@
     width: 3px;
     border-radius: 0 3px 3px 0;
   }
-  [data-cards] .subgroup :global(.row.selected) { background: var(--link-bg); }
+  [data-cards] .subgroup :global(.row.selected) { background: color-mix(in srgb, var(--native-accent) 14%, var(--card-bg)); }
   [data-cards] .subgroup :global(.row.multi-selected) { background: var(--link-bg-hover); }
   [data-cards] .subgroup :global(.row-title-text) {
     display: -webkit-box;
     -webkit-box-orient: vertical;
     -webkit-line-clamp: 2;
     white-space: normal;
+    text-wrap: pretty;
     overflow-wrap: anywhere;
   }
   [data-cards] .subgroup :global(.row-title) { align-items: flex-start; }
   [data-cards] .subgroup :global(.row-age) { min-width: 3ch; text-align: right; }
+  [data-cards] .subgroup :global(.row-keys) { width: 46px; }
 
   [data-cards="c1"] {
     --card-bg: color-mix(in srgb, var(--surface) 44%, var(--panel));
     --card-gap: 14px;
   }
+  :global([data-theme="light"]) [data-cards="c1"] { --card-bg: var(--panel); }
+  [data-cards="c1"] .state-section + .subgroup { margin-top: 8px; }
   [data-cards="c1"] .state-section > .group-label .group-toggle::after {
     content: "";
     flex: 1;
@@ -3461,7 +3471,7 @@
   }
   [data-cards="c1"] .subgroup {
     padding: 5px;
-    box-shadow: var(--shadow-surface);
+    box-shadow: var(--shadow-surface), inset 0 0 0 1px color-mix(in srgb, var(--border) 60%, transparent);
   }
   [data-cards="c1"] .subgroup > .group-label { border-radius: var(--radius-md); }
   [data-cards="c1"] .subgroup .group-toggle { padding-inline: 10px; min-height: 34px; }
@@ -3517,18 +3527,18 @@
     content: "";
     width: 3px;
     height: 14px;
+    margin-right: 8px;
     flex: none;
     border-radius: 2px;
     background: var(--kind);
   }
-  [data-cards="c2"] .path-part:first-child { color: var(--kind-ink); font-weight: 700; }
+  [data-cards="c2"] .group-kind { color: var(--kind-ink); font-weight: 700; }
 
   [data-cards="c3"] {
     --card-gap: 8px;
     --step: 18px;
   }
   [data-cards="c3"] .state-section { margin-top: 16px; }
-  [data-cards="c3"] .state-section:first-child { margin-top: 0; }
   [data-cards="c3"] .state-section > .group-label {
     border-radius: 0;
     border-bottom: 2px solid var(--state);
@@ -3544,7 +3554,7 @@
   [data-cards="c3"] .subgroup .group-count { font-size: 11px; height: 17px; background: var(--panel); }
   [data-cards="c3"] .subgroup .group-name { font: 600 12px/16px var(--mono); }
   [data-cards="c3"] .subgroup .group-body { background: var(--panel); }
-  [data-cards="c3"] .subgroup :global(.row) { padding: 6px 10px; min-height: 51px; }
+  [data-cards="c3"] .subgroup :global(.row) { padding: 6px 10px; gap: 10px; min-height: 51px; }
   [data-cards="c3"] .subgroup .subgroup {
     margin: 6px 6px 6px var(--step);
     border-radius: var(--radius-sm);
@@ -3559,6 +3569,8 @@
   @media (max-width: 900px) {
     [data-cards] .subgroup :global(.row-keys) { display: none; }
     [data-cards] .subgroup :global(.row) { column-gap: 9px; }
+    [data-cards] .subgroup :global(.row-meta .branch),
+    [data-cards] .subgroup :global(.row-meta .sep:has(+ .branch)) { display: none; }
   }
   @media (max-width: 700px), (pointer: coarse) and (max-height: 500px) {
     .queue-toolbar:has(.subgroup-variant) { flex-direction: row; align-items: center; }
@@ -3566,23 +3578,40 @@
       width: 100%;
       overflow-x: auto;
       scrollbar-width: none;
+      scroll-snap-type: x proximity;
       padding: 2px;
     }
-    .queue-toolbar:has(.subgroup-variant) .view-tab { flex: none; }
+    .queue-toolbar:has(.subgroup-variant) .view-tab {
+      flex: none;
+      scroll-margin-inline: 8px;
+      scroll-snap-align: start;
+    }
     .subgroup-variant { flex: 1; min-width: 0; margin-left: 0; }
     .subgroup-variant .time-select { flex: 0 1 auto; }
     .subgroup-variant + .view-options-toggle { min-height: 44px; }
     [data-cards] { --step: 10px; }
-    [data-cards] .subgroup .group-toggle { min-height: 42px; padding-inline: 9px; }
-    [data-cards] .subgroup :global(.row) { padding: 10px 8px; }
+    [data-cards] .subgroup .group-toggle { min-height: 42px; padding-inline: 9px; gap: 7px; }
+    .group-name { font-size: 12px; }
+    .path-separator { margin-inline: 4px 6px; }
+    [data-cards] .subgroup :global(.row) {
+      grid-template-columns: 30px minmax(0, 1fr) auto auto;
+      padding: 10px 8px;
+      row-gap: 6px;
+    }
     [data-cards] .subgroup :global(.row-avatar) { grid-row: 1; }
+    [data-cards] .subgroup :global(.row-main) { grid-column: 2 / 4; }
+    [data-cards] .subgroup :global(.row-age),
+    [data-cards] .subgroup :global(.greptile) { grid-column: 4; }
+    [data-cards] .subgroup :global(.row .row-badge-slot) { display: flex !important; align-self: center; margin: 0; }
     [data-cards] .subgroup :global(.row-title) { display: flex; }
     [data-cards] .subgroup :global(.row-title-text) { -webkit-line-clamp: 3; }
-    [data-cards] .subgroup :global(.row-meta .sep:has(+ .branch)) { display: none; }
-    [data-cards] .row-media { grid-column: 2; grid-row: 2; justify-self: start; }
+    [data-cards] .row-media { grid-column: 3; grid-row: 2; justify-self: end; }
   }
   @media (max-width: 440px) {
     .subgroup-variant > span { display: none; }
     .subgroup-variant .time-select { flex: 1; }
+  }
+  @media (max-width: 380px) {
+    [data-cards] .subgroup :global(.row-badge-slot) { grid-column: 1 / 3; }
   }
 </style>
