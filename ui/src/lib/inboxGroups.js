@@ -204,6 +204,7 @@ function titleCategories(categories) {
   };
   return [...paths.values()].sort(compare).map((segments) => ({
     category: TITLE + segments.join("/"),
+    path: segments,
     title: segments.length > 1 ? `${segments[0]}(${segments.slice(1).join("/")})` : segments[0],
     label: segments.at(-1),
     parents: segments.slice(0, -1).map((_, i) => TITLE + segments.slice(0, i + 1).join("/")),
@@ -243,7 +244,7 @@ function stateGroups(prs, options) {
   // Every state offers the same groups, so a drag can reveal its destination in another state.
   const categories = [
     ...titleCategories(new Set([...buckets.keys()].map((id) => id.slice(id.indexOf(":") + 1)).filter((category) => category.startsWith(TITLE)))),
-    { category: "other", title: "Other", label: "Other", parents: [] },
+    { category: "other", title: "Other", label: "Other", path: ["Other"], parents: [] },
   ];
   const sortUnits = (units) => sortPrs(orderQueueUnits(units), listOrder);
   const prune = (node) => {
@@ -279,15 +280,15 @@ function stateGroups(prs, options) {
     const label = segments.length === 1 ? segments[0]
       : ancestors.length === 1 ? `${segments[0]}(${segments.slice(1).join("/")})`
       : segments.join("/");
-    sections.push({ id: node.id, title: node.title, label, depth: ancestors.length, ancestors, total: total(node), ...orderGroup(stack, node.rows, sortUnits) });
+    sections.push({ id: node.id, title: node.title, label, path: node.path, depth: ancestors.length, ancestors, total: total(node), ...orderGroup(stack, node.rows, sortUnits) });
     for (const child of node.children) emit(child, [...ancestors, node.id]);
   };
   for (const [state, stateTitle] of STATES) {
     const root = { id: state, title: stateTitle, segments: [stateTitle], rows: [], children: [], revealed: reveal(state) };
     const nodes = new Map();
-    for (const { category, title, label, parents } of categories) {
+    for (const { category, title, label, path, parents } of categories) {
       const id = `${state}:${category}`;
-      const node = { id, title: `${stateTitle} · ${title}`, segments: [label], rows: [...(buckets.get(id) ?? [])], children: [], revealed: reveal(id) };
+      const node = { id, title: `${stateTitle} · ${title}`, path, segments: [label], rows: [...(buckets.get(id) ?? [])], children: [], revealed: reveal(id) };
       nodes.set(category, node);
       (parents.length ? nodes.get(parents.at(-1)) : root).children.push(node);
     }

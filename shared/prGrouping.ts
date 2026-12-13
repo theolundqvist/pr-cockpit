@@ -2,7 +2,7 @@
 export type GroupingMode = "status" | "manual" | "feature" | "type" | "states";
 // `variant` is a temporary mockup switch for the states layout's subgroup headers; only a profile that stores
 // one sees the switch, and absent it the layout is unchanged.
-export const SUBGROUP_VARIANTS = ["current", "a", "b", "c"] as const;
+export const SUBGROUP_VARIANTS = ["current", "c1", "c2", "c3"] as const;
 export type SubgroupVariant = (typeof SUBGROUP_VARIANTS)[number];
 export type PrGrouping = { mode: GroupingMode; groups: { id: string; name: string }[]; variant?: SubgroupVariant };
 

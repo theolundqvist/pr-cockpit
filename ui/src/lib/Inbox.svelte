@@ -88,10 +88,7 @@
   let cookingActive = $derived(prefs.cookingSectionEnabled && view === "open");
   // The opt-in Merging / Ready / Open layout: Kitchen, failed merges, and pins show on the row there.
   let statesLayout = $derived(prefs.prGrouping.mode === "states" && view === "open");
-  // Temporary subgroup-header mockups (A tree rails, B kind-coloured bands, C cards); null keeps the layout as is.
-  let subgroupVariant = $derived(statesLayout && prefs.prGrouping.variant && prefs.prGrouping.variant !== "current" ? prefs.prGrouping.variant : null);
-  const titleKind = (id) => id.split(":")[2]?.split("/")[0] ?? null;
-  const labelHead = (label) => label.includes("(") ? label.slice(0, label.indexOf("(")) : label.split("/")[0];
+  let subgroupVariant = $derived(statesLayout && prefs.prGrouping.variant !== "current" ? prefs.prGrouping.variant : null);
 
   async function chooseSubgroupVariant(variant) {
     try {
@@ -866,7 +863,7 @@
     reveal: (id) => dropPlan(dragKey, id) !== null,
   }) : baseGroups);
   let sectionOf = $derived(sectionIds(groups));
-  let groupLabels = $derived(new Map(groups.map((group) => [group.id, group.label])));
+  let groupTree = $derived(subgroupVariant === "c3" ? Map.groupBy(groups, (group) => group.ancestors.at(-1)) : null);
 
   let openOrdered = $derived(groups.filter((g) => !groupCollapsed(g) && !groupUnderCollapsed(g)).flatMap((g) => g.items.filter((i) => i.pr).map((i) => i.pr)));
 
@@ -1579,11 +1576,11 @@
       {#if statesLayout && prefs.prGrouping.variant}
         <label class="subgroup-variant">
           <span>Subgroups</span>
-          <select class="time-select" aria-label="Subgroup style mockup" data-event="inbox.subgroup-variant" value={prefs.prGrouping.variant} onchange={(event) => chooseSubgroupVariant(event.currentTarget.value)}>
+          <select class="time-select" aria-label="Subgroup style" data-event="inbox.subgroup-variant" value={prefs.prGrouping.variant} onchange={(event) => chooseSubgroupVariant(event.currentTarget.value)}>
             <option value="current">Current</option>
-            <option value="a">A · tree rails</option>
-            <option value="b">B · kind bands</option>
-            <option value="c">C · cards</option>
+            <option value="c1">C1 · Lift</option>
+            <option value="c2">C2 · Outline</option>
+            <option value="c3">C3 · Inset</option>
           </select>
         </label>
       {/if}
@@ -1890,7 +1887,7 @@
     {/snippet}
 
     <div class="inbox-layout">
-      <div class="queue-list" class:subgroups-a={subgroupVariant === "a"} class:subgroups-b={subgroupVariant === "b"} class:subgroups-c={subgroupVariant === "c"} bind:this={queueList}>
+      <div class="queue-list" data-cards={subgroupVariant} bind:this={queueList}>
         {#if view === "all"}
           {#if allPrsError}
             <div class="empty" role="alert">
@@ -1948,11 +1945,11 @@
             <div class="empty">No PRs match this time range</div>
           {/if}
 
-          {#each groups as group (group.id)}
+          {#snippet queueGroup(group)}
             {@const collapsed = groupCollapsed(group)}
             {@const bodyId = group.id === "cooking" ? "cooking-prs" : `group-prs-${group.id}`}
             {#if !groupUnderCollapsed(group)}
-              <section class="queue-group" class:subgroup={group.depth > 0} class:state-section={statesLayout && group.depth === 0} data-state={statesLayout && group.depth === 0 ? group.id : undefined} data-kind={subgroupVariant && group.depth > 0 ? titleKind(group.id) : undefined} data-nested={subgroupVariant && group.depth > 1 ? "" : undefined} class:collapsed style:--depth={group.depth}>
+              <section class="queue-group" class:subgroup={group.depth > 0} class:state-section={statesLayout && group.depth === 0} data-state={statesLayout && group.depth === 0 ? group.id : undefined} data-kind={subgroupVariant ? group.path?.[0] : undefined} class:collapsed style:--depth={group.depth}>
                 <div
                   class="group-label"
                   class:drop-active={dropHint?.key === "header:" + group.id}
@@ -1971,24 +1968,35 @@
                   {:else}
                     <button class="group-toggle" type="button" aria-expanded={!collapsed} aria-controls={collapsed ? undefined : bodyId} title={group.title} data-event="inbox.group-collapse" onclick={() => toggleGroup(group.id)}>
                       <span class="group-chevron" aria-hidden="true"></span>
-                      {#if subgroupVariant && group.depth > 0}
+                      {#if subgroupVariant && group.path}
                         <span class="group-name">
-                          {#if subgroupVariant === "c"}{#each group.ancestors.slice(1) as ancestorId (ancestorId)}<span class="group-crumb">{groupLabels.get(ancestorId)} ›</span>{/each}{/if}
-                          {#if group.depth === 1}<span class="group-kind">{labelHead(group.label)}</span><span>{group.label.slice(labelHead(group.label).length)}</span>{:else}<span>{group.label}</span>{/if}
+                          {#each group.path as part, index}
+                            {#if index}<span class="path-separator" aria-hidden="true"></span>{/if}
+                            <span class="path-part">{part}</span>
+                          {/each}
                         </span>
                       {:else}
                         <span>{group.label}</span>
                       {/if}
+                      {#if subgroupVariant}<span class="group-count">{group.total}</span>{/if}
                     </button>
                   {/if}
                   {#if dropHint?.plan && dropHint.target === group.id}<span class="drop-preview">{describeDrop(dropHint.plan)}</span>{/if}
-                  {#if group.id !== "cooking"}<span class="group-count">{group.total}</span>{/if}
+                  {#if group.id !== "cooking" && !subgroupVariant}<span class="group-count">{group.total}</span>{/if}
                 </div>
                 {#if !collapsed}
-                  <div class="group-body" id={bodyId}>{@render groupBody(group)}</div>
+                  <div class="group-body" id={bodyId}>
+                    {@render groupBody(group)}
+                    {#if groupTree?.has(group.id)}
+                      {#each groupTree.get(group.id) as child (child.id)}{@render queueGroup(child)}{/each}
+                    {/if}
+                  </div>
                 {/if}
               </section>
             {/if}
+          {/snippet}
+          {#each groupTree?.get(undefined) ?? groups as group (group.id)}
+            {@render queueGroup(group)}
           {/each}
 
           {#if showArchived}
@@ -3306,128 +3314,275 @@
     font-size: 12px;
     font-weight: 700;
   }
-  /* Temporary subgroup-header mockups for the states layout (pr_grouping.variant); see subgroupVariant. */
-  .subgroup-variant { display: flex; align-items: center; gap: 6px; margin-left: auto; margin-right: 8px; color: var(--text-faint); font-size: 11.5px; }
-  .group-name { display: inline-flex; align-items: baseline; gap: 0; min-width: 0; }
-  .queue-list .subgroup[data-kind] { --kind: var(--text-dim); }
-  .queue-list .subgroup[data-kind="fix"] { --kind: var(--native-red); }
-  .queue-list .subgroup[data-kind="feat"] { --kind: var(--native-green); }
-  .queue-list .subgroup[data-kind="workstream"] { --kind: var(--native-blue); }
-  .queue-list .subgroup[data-kind="prototype"] { --kind: var(--native-purple); }
-  .queue-list .subgroup[data-kind="perf"], .queue-list .subgroup[data-kind="ops"] { --kind: var(--native-orange); }
-  .queue-list .subgroup[data-kind="docs"], .queue-list .subgroup[data-kind="ci"] { --kind: var(--native-yellow); }
-  .queue-list .subgroup[data-kind="chore"], .queue-list .subgroup[data-kind="refactor"] { --kind: var(--native-gray); }
-
-  /* A: an indented tree. Every enclosing level draws its own rail down the whole group, so depth reads as
-     the number of rails, and the label is a bold monospace prefix with an inline count pill. */
-  .subgroups-a .subgroup {
-    --rail: 18px;
+  .subgroup-variant {
+    display: flex;
+    align-items: center;
+    gap: var(--space-2);
+    margin-left: auto;
+    color: var(--text-dim);
+    font-size: 12px;
+  }
+  .subgroup-variant + .view-options-toggle { margin-left: 0; }
+  [data-cards] {
+    --card-gap: 12px;
+    --step: 24px;
+    --card-bg: var(--panel);
+    --card-rule: color-mix(in srgb, var(--border) 68%, var(--card-bg));
+  }
+  [data-cards] .state-section { margin: 24px 0 0; }
+  [data-cards] .state-section:first-child { margin-top: 0; }
+  [data-cards] .state-section > .group-label {
+    min-height: 0;
+    padding: 0;
+    border: 0;
+    border-radius: var(--radius-md);
+    background: transparent;
+    font-size: 16px;
+    letter-spacing: -0.02em;
+  }
+  [data-cards] .group-toggle {
+    flex: 1;
+    gap: 10px;
+    min-height: 38px;
     margin: 0;
-    padding-left: calc(var(--depth) * var(--rail));
-    background-image: repeating-linear-gradient(to right, color-mix(in srgb, var(--text-faint) 55%, transparent) 0 2px, transparent 2px var(--rail));
-    background-size: calc(var(--depth) * var(--rail)) 100%;
-    background-position: 6px 0;
-    background-repeat: no-repeat;
-    position: relative;
+    padding: 0 14px;
+    border-radius: inherit;
   }
-  /* The group's own rail is the bright one; the fainter ones belong to its ancestors. */
-  .subgroups-a .subgroup::before {
-    content: "";
-    position: absolute;
-    top: 8px;
-    bottom: 0;
-    left: calc((var(--depth) - 1) * var(--rail) + 6px);
-    width: 2px;
-    border-radius: 1px;
-    background: var(--text-dim);
+  [data-cards] .group-toggle:focus-visible {
+    outline: 2px solid var(--native-focus);
+    outline-offset: -2px;
   }
-  .subgroups-a .subgroup > .group-label {
-    justify-content: flex-start;
-    gap: 8px;
-    min-height: 34px;
-    padding-top: 6px;
-    border-bottom: 1px solid var(--border-soft);
-    color: var(--text);
-    font-family: var(--mono, ui-monospace, monospace);
-    font-size: 12.5px;
-    font-weight: 700;
+  [data-cards] .group-toggle:hover { background: var(--ghost-hover); }
+  [data-cards] .group-toggle:active { background: var(--ghost-pressed); }
+  [data-cards] .group-chevron {
+    width: 7px;
+    height: 7px;
+    margin: -3px 2px 0;
+    border-width: 0 1.5px 1.5px 0;
+    opacity: 1;
   }
-  .subgroups-a .subgroup > .group-label .group-toggle { margin-left: 0; }
-  .subgroups-a .subgroup > .group-label { position: relative; }
-  .subgroups-a .subgroup > .group-label::before {
-    content: "";
-    position: absolute;
-    left: -12px;
-    top: calc(50% + 3px);
-    width: 10px;
-    height: 2px;
-    border-radius: 1px;
-    background: var(--text-dim);
-  }
-  .subgroups-a .subgroup > .group-label .group-count {
+  [data-cards] .collapsed > .group-label .group-chevron { margin-top: 0; }
+  [data-cards] .group-toggle:hover .group-chevron { border-color: var(--text); }
+  [data-cards] .group-count {
     display: inline-grid;
-    min-width: 20px;
-    height: 18px;
-    padding: 0 6px;
+    flex: none;
     place-items: center;
+    height: 19px;
+    min-width: 21px;
+    padding: 0 6px;
     border-radius: 999px;
-    background: var(--surface-hover);
+    background: color-mix(in srgb, var(--text) 7%, transparent);
     color: var(--text-dim);
     font-size: 11px;
     font-weight: 600;
+    letter-spacing: 0;
+    font-variant-numeric: tabular-nums;
   }
-
-  /* B: a light band per group, tinted by the title kind (fix, feat, workstream, prototype, ...); the kind
-     word is coloured and a matching edge runs down the group's rows. */
-  .subgroups-b .subgroup { margin-top: 8px; margin-left: calc((var(--depth) - 1) * 20px); }
-  .subgroups-b .subgroup > .group-label {
-    min-height: 32px;
-    padding: 0 12px;
-    border-left: 3px solid var(--kind);
-    border-bottom: 1px solid color-mix(in srgb, var(--kind) 28%, transparent);
-    border-radius: var(--radius-sm) var(--radius-sm) 0 0;
-    background: color-mix(in srgb, var(--kind) 10%, transparent);
-    color: var(--text);
-    font-size: 12.5px;
-    font-weight: 600;
+  [data-cards] .state-section > .group-label .group-toggle { padding-inline: 5px; }
+  [data-cards] .state-section > .group-label .group-chevron { border-color: var(--state); }
+  [data-cards] .state-section > .group-label .group-count {
+    background: var(--state-bg);
+    color: color-mix(in srgb, var(--state) 76%, var(--text));
+    font-size: 12px;
   }
-  .subgroups-b .subgroup[data-nested] > .group-label { background: color-mix(in srgb, var(--kind) 5%, transparent); font-weight: 500; }
-  .subgroups-b .subgroup > .group-label .group-toggle { margin-left: 0; }
-  .subgroups-b .group-kind { color: var(--kind); font-weight: 700; }
-  .subgroups-b .subgroup > .group-body { border-left: 3px solid color-mix(in srgb, var(--kind) 35%, transparent); }
-
-  /* C: each group is a card holding its rows, with a header bar naming the full path, enclosing
-     groups muted, so a nested card says where it sits. */
-  .subgroups-c .subgroup {
-    margin-top: 10px;
-    margin-left: calc((var(--depth) - 1) * 24px);
+  [data-cards] .subgroup {
+    margin: var(--card-gap) 0 0 min(calc((var(--depth) - 1) * var(--step)), 12%);
     overflow: hidden;
-    border: 1px solid var(--border);
-    border-radius: var(--radius-md, 8px);
-    background: var(--panel);
-    box-shadow: var(--shadow-xs);
+    border-radius: var(--radius-lg);
+    background: var(--card-bg);
   }
-  .subgroups-c .subgroup > .group-label {
-    min-height: 34px;
-    padding: 0 12px;
-    border-bottom: 1px solid var(--border);
-    background: var(--surface);
+  [data-cards] .subgroup > .group-label {
+    min-height: 0;
+    padding: 0;
+    border: 0;
     color: var(--text);
-    font-size: 12.5px;
-    font-weight: 600;
+    font-size: 13px;
+    font-weight: 650;
+    letter-spacing: -0.01em;
   }
-  .subgroups-c .subgroup > .group-label .group-toggle { margin-left: 0; }
-  .subgroups-c .group-crumb { margin-right: 5px; color: var(--text-faint); font-weight: 400; }
-  .subgroups-c .group-kind { font-weight: 700; }
-  .subgroups-c .subgroup > .group-label .group-count {
-    display: inline-grid;
-    min-width: 20px;
-    height: 18px;
-    padding: 0 6px;
-    place-items: center;
-    border-radius: 999px;
-    background: var(--panel);
-    color: var(--text-dim);
-    font-size: 11px;
+  [data-cards] .group-label.drop-active {
+    background: var(--link-bg);
+    box-shadow: inset 0 0 0 2px var(--link);
+  }
+  [data-cards] .drop-preview { flex: 0 1 auto; max-width: 50%; }
+  .group-name {
+    display: flex;
+    min-width: 0;
+    align-items: center;
+    gap: 8px;
+    line-height: 18px;
+    overflow: hidden;
+  }
+  .path-part {
+    white-space: nowrap;
+    overflow: hidden;
+    text-overflow: ellipsis;
+  }
+  .path-part:not(:last-child) { color: var(--text-dim); font-weight: 500; }
+  .path-part:last-child { flex-shrink: 0; max-width: 100%; }
+  .path-separator {
+    width: 5px;
+    height: 5px;
+    flex: none;
+    border: solid var(--text-faint);
+    border-width: 1px 1px 0 0;
+    transform: rotate(45deg);
+  }
+  [data-cards] .subgroup :global(.row) { border-bottom-color: var(--card-rule); }
+  [data-cards] .subgroup :global(.row.selected::before) {
+    background: var(--link);
+    top: 8px;
+    bottom: 8px;
+    width: 3px;
+    border-radius: 0 3px 3px 0;
+  }
+  [data-cards] .subgroup :global(.row.selected) { background: var(--link-bg); }
+  [data-cards] .subgroup :global(.row.multi-selected) { background: var(--link-bg-hover); }
+  [data-cards] .subgroup :global(.row-title-text) {
+    display: -webkit-box;
+    -webkit-box-orient: vertical;
+    -webkit-line-clamp: 2;
+    white-space: normal;
+    overflow-wrap: anywhere;
+  }
+  [data-cards] .subgroup :global(.row-title) { align-items: flex-start; }
+  [data-cards] .subgroup :global(.row-age) { min-width: 3ch; text-align: right; }
+
+  [data-cards="c1"] {
+    --card-bg: color-mix(in srgb, var(--surface) 44%, var(--panel));
+    --card-gap: 14px;
+  }
+  [data-cards="c1"] .state-section > .group-label .group-toggle::after {
+    content: "";
+    flex: 1;
+    height: 1px;
+    margin-left: 6px;
+    background: color-mix(in srgb, var(--state) 24%, var(--border-soft));
+  }
+  [data-cards="c1"] .subgroup {
+    padding: 5px;
+    box-shadow: var(--shadow-surface);
+  }
+  [data-cards="c1"] .subgroup > .group-label { border-radius: var(--radius-md); }
+  [data-cards="c1"] .subgroup .group-toggle { padding-inline: 10px; min-height: 34px; }
+  [data-cards="c1"] .subgroup .group-chevron { order: 1; margin-left: auto; }
+  [data-cards="c1"] .subgroup :global(.row) {
+    border-radius: var(--radius-md);
+    padding-inline: 10px;
+    border-bottom: 0;
+  }
+  [data-cards="c1"] .subgroup :global(.row + .row)::after {
+    content: "";
+    position: absolute;
+    top: 0;
+    left: 53px;
+    right: 12px;
+    height: 1px;
+    background: var(--card-rule);
+  }
+  [data-cards="c1"] .subgroup :global(.row.selected::before) { left: 0; border-radius: 3px; }
+
+  [data-cards="c2"] .state-section > .group-label {
+    background: var(--state-bg);
+    border: 1px solid color-mix(in srgb, var(--state) 22%, transparent);
+  }
+  [data-cards="c2"] .state-section > .group-label .group-toggle {
+    min-height: 42px;
+    padding-inline: 14px;
+  }
+  [data-cards="c2"] .state-section > .group-label .group-count {
+    margin-left: auto;
+    color: var(--bg);
+    background: var(--state);
+  }
+  [data-cards="c2"] .subgroup {
+    --kind: var(--native-gray);
+    --kind-ink: color-mix(in srgb, var(--kind) 50%, var(--text));
+    --outline: color-mix(in srgb, var(--kind) 17%, var(--border));
+    border: 1px solid var(--outline);
+    border-radius: var(--radius-md);
+  }
+  [data-cards="c2"] [data-kind="feat"] { --kind: var(--native-blue); }
+  [data-cards="c2"] [data-kind="fix"] { --kind: var(--native-orange); }
+  [data-cards="c2"] [data-kind="prototype"] { --kind: var(--native-purple); }
+  [data-cards="c2"] [data-kind="workstream"] { --kind: var(--native-green); }
+  [data-cards="c2"] [data-kind="perf"], [data-cards="c2"] [data-kind="ops"] { --kind: var(--native-red); }
+  [data-cards="c2"] .subgroup > .group-label {
+    background: color-mix(in srgb, var(--kind) 7%, var(--panel));
+  }
+  [data-cards="c2"] .subgroup:not(.collapsed) > .group-label { border-bottom: 1px solid var(--outline); }
+  [data-cards="c2"] .subgroup .group-toggle { min-height: 35px; }
+  [data-cards="c2"] .subgroup .group-count { margin-left: auto; color: var(--kind-ink); background: var(--panel); }
+  [data-cards="c2"] .group-name::before {
+    content: "";
+    width: 3px;
+    height: 14px;
+    flex: none;
+    border-radius: 2px;
+    background: var(--kind);
+  }
+  [data-cards="c2"] .path-part:first-child { color: var(--kind-ink); font-weight: 700; }
+
+  [data-cards="c3"] {
+    --card-gap: 8px;
+    --step: 18px;
+  }
+  [data-cards="c3"] .state-section { margin-top: 16px; }
+  [data-cards="c3"] .state-section:first-child { margin-top: 0; }
+  [data-cards="c3"] .state-section > .group-label {
+    border-radius: 0;
+    border-bottom: 2px solid var(--state);
+  }
+  [data-cards="c3"] .state-section > .group-label .group-toggle { min-height: 34px; }
+  [data-cards="c3"] .subgroup {
+    margin-left: 0;
+    border: 1px solid var(--border);
+    border-radius: var(--radius-md);
+    background: var(--surface);
+  }
+  [data-cards="c3"] .subgroup .group-toggle { min-height: 29px; gap: 8px; padding-inline: 10px; }
+  [data-cards="c3"] .subgroup .group-count { font-size: 11px; height: 17px; background: var(--panel); }
+  [data-cards="c3"] .subgroup .group-name { font: 600 12px/16px var(--mono); }
+  [data-cards="c3"] .subgroup .group-body { background: var(--panel); }
+  [data-cards="c3"] .subgroup :global(.row) { padding: 6px 10px; min-height: 51px; }
+  [data-cards="c3"] .subgroup .subgroup {
+    margin: 6px 6px 6px var(--step);
+    border-radius: var(--radius-sm);
+    background: color-mix(in srgb, var(--surface) 65%, var(--panel));
+  }
+  [data-cards="c3"] .subgroup > .group-body:has(> .subgroup) {
+    display: flow-root;
+    background: color-mix(in srgb, var(--surface) 36%, var(--panel));
+  }
+  [data-cards="c3"] .subgroup .group-body > :global(.row:not(:hover, .selected, .multi-selected)) { background: var(--panel); }
+
+  @media (max-width: 900px) {
+    [data-cards] .subgroup :global(.row-keys) { display: none; }
+    [data-cards] .subgroup :global(.row) { column-gap: 9px; }
+  }
+  @media (max-width: 700px), (pointer: coarse) and (max-height: 500px) {
+    .queue-toolbar:has(.subgroup-variant) { flex-direction: row; align-items: center; }
+    .queue-toolbar:has(.subgroup-variant) .view-tabs {
+      width: 100%;
+      overflow-x: auto;
+      scrollbar-width: none;
+      padding: 2px;
+    }
+    .queue-toolbar:has(.subgroup-variant) .view-tab { flex: none; }
+    .subgroup-variant { flex: 1; min-width: 0; margin-left: 0; }
+    .subgroup-variant .time-select { flex: 0 1 auto; }
+    .subgroup-variant + .view-options-toggle { min-height: 44px; }
+    [data-cards] { --step: 10px; }
+    [data-cards] .subgroup .group-toggle { min-height: 42px; padding-inline: 9px; }
+    [data-cards] .subgroup :global(.row) { padding: 10px 8px; }
+    [data-cards] .subgroup :global(.row-avatar) { grid-row: 1; }
+    [data-cards] .subgroup :global(.row-title) { display: flex; }
+    [data-cards] .subgroup :global(.row-title-text) { -webkit-line-clamp: 3; }
+    [data-cards] .subgroup :global(.row-meta .sep:has(+ .branch)) { display: none; }
+    [data-cards] .row-media { grid-column: 2; grid-row: 2; justify-self: start; }
+  }
+  @media (max-width: 440px) {
+    .subgroup-variant > span { display: none; }
+    .subgroup-variant .time-select { flex: 1; }
   }
 </style>

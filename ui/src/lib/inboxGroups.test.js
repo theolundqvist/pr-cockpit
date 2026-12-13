@@ -169,6 +169,8 @@ test("states layout: one-child chains merge into a title-syntax header, and lone
     pr(6, "feat(gmail/labels): Sync"),
   ];
   const sections = stateSectionsOf(prs);
+  expect(sections.find((group) => group.label === "queue").path).toEqual(["feat", "outlook", "send", "queue"]);
+  expect(sections.find((group) => group.label.startsWith("prototype(")).path).toEqual(["prototype", "feat", "meetings", "live-assistant"]);
   expect(sections.map((group) => [group.id, group.label, group.depth, group.total, group.items.filter((item) => item.pr).map((item) => item.pr.number)])).toEqual([
     ["open", "Open", 0, 6, []],
     ["open:title:feat", "feat", 1, 5, []],
