@@ -1,7 +1,7 @@
 import { beforeEach, describe, expect, setSystemTime, spyOn, test } from "bun:test";
 import { buildFetchHandler as buildLiveFetchHandler, buildPrAgentSummary, checkoutTargetFor, formatPrAgentSummary, mergeabilityNeedsRefresh, normalizeAgentMutation, reviewThreadHandle, snapshotStatus, statsExcludingFiles, trackedDetailIsStale } from "./http.ts";
 import { GithubRequestError, StalePrHeadError, githubUserFallbacks, type PrDetail } from "./github.ts";
-import { db, getCachedPrDetail, getPr, getSetting, listRunJobs, markActionsLeaseBootstrapped, markWorkflowRunJobsFetched, recordPrWebhookActivity, renewActionsLease, saveDiff, saveFileContents, saveRunJobLog, setReviewHandoff, setSafeMergeApproval, setSetting, upsertCachedPrDetail, upsertPr, upsertPrIndex, upsertRunJob, upsertWorkflowRun } from "./db.ts";
+import { db, getCachedPrDetail, getPr, getSetting, listRunJobs, markActionsLeaseBootstrapped, markWorkflowRunJobsFetched, recordPrWebhookActivity, renewActionsLease, saveDiff, saveFileContents, saveRunJobLog, setMergingMark, setReviewHandoff, setSafeMergeApproval, setSetting, upsertCachedPrDetail, upsertPr, upsertPrIndex, upsertRunJob, upsertWorkflowRun } from "./db.ts";
 import { testMatcher } from "../ui/src/lib/testPath.js";
 import { setRendererInvalidationPublisher, type RendererInvalidation } from "./rendererInvalidation.ts";
 import { mkdtempSync, mkdirSync, realpathSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
@@ -2638,6 +2638,49 @@ describe("PR states", () => {
       });
     } finally {
       db.query("DELETE FROM prs WHERE repo = ?").run(repo);
+      db.query("DELETE FROM pr_merge_approvals WHERE repo = ?").run(repo);
+      if (prevSetting === null) db.query("DELETE FROM settings WHERE key = 'safe_merge_approval_enabled'").run();
+      else setSetting("safe_merge_approval_enabled", prevSetting);
+    }
+  });
+
+  test("reports merging for marked open PRs over approval and draft, below ordered and terminal states", async () => {
+    const repo = "cockpit-test/pr-states-merging";
+    const fetchedAt = new Date().toISOString();
+    const prevSetting = getSetting("safe_merge_approval_enabled");
+    const tracked = (number: number, fields: Record<string, unknown>, labels: string[] = []) => {
+      const row = { ...trackedPrRow({ repo, number, fetchedAt }), ...fields };
+      row.detail_json = JSON.stringify({ ...JSON.parse(row.detail_json), labels: { nodes: labels.map((name) => ({ name })) } });
+      upsertPr(row);
+    };
+    tracked(1, { title: "merging open", ci_status: "SUCCESS" });
+    tracked(2, { title: "merging approved", ci_status: "SUCCESS" });
+    tracked(3, { title: "merging draft", is_draft: 1, ci_status: "PENDING" });
+    tracked(4, { title: "merging ordered", ci_status: "SUCCESS" }, ["kitchen: oven"]);
+    tracked(5, { title: "merging merged", state: "MERGED" });
+    tracked(6, { title: "approved only", ci_status: "SUCCESS" });
+    for (const number of [1, 2, 3, 4, 5]) setMergingMark(repo, number, true);
+    setSafeMergeApproval(repo, 2, true);
+    setSafeMergeApproval(repo, 6, true);
+    const handler = buildFetchHandler(4820);
+    const keys = [1, 2, 3, 4, 5, 6].map((number) => `${repo}#${number}`).join(",");
+
+    try {
+      setSetting("safe_merge_approval_enabled", "true");
+      const result = await (await handler(new Request(`http://127.0.0.1:4820/api/pr-states?keys=${encodeURIComponent(keys)}`))).json();
+      expect(result).toEqual({
+        states: {
+          [`${repo}#1`]: { title: "merging open", state: "merging", kitchen: null, ci: "passing" },
+          [`${repo}#2`]: { title: "merging approved", state: "merging", kitchen: null, ci: "passing" },
+          [`${repo}#3`]: { title: "merging draft", state: "merging", kitchen: null, ci: "running" },
+          [`${repo}#4`]: { title: "merging ordered", state: "ordered", kitchen: "In the oven", ci: "passing" },
+          [`${repo}#5`]: { title: "merging merged", state: "merged", kitchen: null, ci: null },
+          [`${repo}#6`]: { title: "approved only", state: "approved", kitchen: null, ci: "passing" },
+        },
+      });
+    } finally {
+      db.query("DELETE FROM prs WHERE repo = ?").run(repo);
+      db.query("DELETE FROM pr_merging_marks WHERE repo = ?").run(repo);
       db.query("DELETE FROM pr_merge_approvals WHERE repo = ?").run(repo);
       if (prevSetting === null) db.query("DELETE FROM settings WHERE key = 'safe_merge_approval_enabled'").run();
       else setSetting("safe_merge_approval_enabled", prevSetting);
