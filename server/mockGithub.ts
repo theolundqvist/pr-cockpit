@@ -7,16 +7,13 @@ import type {
   FileHistoryCommit,
   FileHistoryDiff,
   PaletteHit,
-  PendingReview,
-  PendingReviewComment,
   PrDetail,
   PrIndexEntry,
-  PullRequestBodyEdit,
-  PullRequestBodyRevision,
   SearchHit,
   ViewerRepo,
   WorkflowRun,
-} from "./github.ts";
+} from "./review.ts";
+import type { PendingReview, PendingReviewComment, PullRequestBodyEdit, PullRequestBodyRevision } from "./github.ts";
 import { needsMeRank } from "./rank.ts";
 import { mockAvatarDataUri } from "./mockImages.ts";
 import { extractGithubMedia } from "./githubMedia.ts";

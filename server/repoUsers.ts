@@ -1,5 +1,5 @@
 import { getRepoUsers, setRepoUsers, type RepoUserRow } from "./db.ts";
-import { fetchAssignableUsers } from "./github.ts";
+import { fetchAssignableUsers } from "./providers.ts";
 import { readSettings } from "./settings.ts";
 
 const TTL_MS = 60 * 60_000;

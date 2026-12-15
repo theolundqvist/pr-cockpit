@@ -1,3 +1,4 @@
+import { reviewUrl } from "../../../shared/repository.ts";
 import { relativeTime } from "./time.js";
 
 export const CHECK_BUCKETS = {
@@ -136,7 +137,7 @@ export function sectionizeChecks(checks) {
 }
 
 export function ciFixPrompt({ repo, number, branch, checks }) {
-  const prUrl = `https://github.com/${repo}/pull/${number}`;
+  const prUrl = reviewUrl(repo, number);
   const checkCommand = `gh pr checks ${number} --repo ${repo}`;
   const rows = checks.map((check) => [
     `- ${check.name}${check.required ? " (required)" : ""}`,

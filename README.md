@@ -1,6 +1,6 @@
 # PR Cockpit
 
-Review GitHub pull requests on macOS and Linux. **PRs open in about 20 ms** from the local cache, [versus 1.4 seconds on GitHub](docs/BENCHMARKS.md#open-a-pr) (median).
+Review GitHub pull requests and [GitLab merge requests](REFERENCE.md#gitlab) on macOS and Linux. **GitHub PRs open in about 20 ms** from the local cache, [versus 1.4 seconds on GitHub](docs/BENCHMARKS.md#open-a-pr) (median).
 
 [Install](#install) · [Features](#features) · [Agents](#ask-an-agent-for-a-fix) · [Keyboard shortcuts](REFERENCE.md#shortcuts) · [CLI](REFERENCE.md#cli) · [Website](https://prcockpit.com/)
 
@@ -21,7 +21,7 @@ curl -fsSL https://raw.githubusercontent.com/theolundqvist/pr-cockpit/main/scrip
 
 [Read the installer](scripts/bootstrap) · [Requirements](REFERENCE.md#setup) · [Updates and removal](REFERENCE.md#updates-and-settings)
 
-Connect GitHub and pick a repository. Press <kbd>j</kbd> to move down, <kbd>Enter</kbd> to open a PR, <kbd>d</kbd> for the diff and <kbd>x</kbd> to cycle file filters.
+Connect GitHub or open **GitLab projects** and choose a repository. Press <kbd>j</kbd> to move down, <kbd>Enter</kbd> to open a PR, <kbd>d</kbd> for the diff and <kbd>x</kbd> to cycle file filters.
 
 ## Features
 

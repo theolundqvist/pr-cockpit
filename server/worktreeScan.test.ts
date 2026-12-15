@@ -41,6 +41,12 @@ describe("originRepo", () => {
     expect(await originRepo(dir)).toBe("acme/widgets");
   });
 
+  test("keeps the host and parent groups of GitLab origins", async () => {
+    dir = mkdtempSync(join(tmpdir(), "wtscan-origin-"));
+    makeCheckout(dir, "git@gitlab.com:tools/acme/widgets.git");
+    expect(await originRepo(dir)).toBe("gitlab.com/tools/acme/widgets");
+  });
+
   test("returns null when there is no origin remote", async () => {
     dir = mkdtempSync(join(tmpdir(), "wtscan-origin-"));
     makeCheckout(dir, null);

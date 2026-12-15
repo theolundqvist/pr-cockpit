@@ -1,4 +1,5 @@
 <script>
+  import { reviewUrl } from "../../../shared/repository.ts";
   import { untrack } from "svelte";
   import { clearMergingMark, clearReviewHandoff, enqueueMutation, fetchInbox, fetchPrDetail, fetchPrRows, fetchSettings, reorderPr, setArchived, setMergeApproval } from "./api.js";
   import { burstGate } from "./burstGate.js";
@@ -190,7 +191,7 @@
   });
 
   const cockpitUrl = (pr) => `prcockpit://pr/${pr.repo}/${pr.number}`;
-  const githubUrl = (pr) => `https://github.com/${pr.repo}/pull/${pr.number}`;
+  const githubUrl = (pr) => reviewUrl(pr.repo, pr.number);
 
   function post(message) {
     window.parent.postMessage({ source: "pr-cockpit-embed", ...message }, "*");

@@ -1,5 +1,6 @@
 import { db } from "./db.ts";
-import { mergePullRequest, RestRequestError } from "./github.ts";
+import { mergePullRequest } from "./providers.ts";
+import { RestRequestError } from "./github.ts";
 import { forceMergeEnabled } from "./settings.ts";
 
 export type MergeMethod = "merge" | "squash" | "rebase";

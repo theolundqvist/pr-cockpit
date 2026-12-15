@@ -29,7 +29,7 @@ export function filterPrs(prs, query, { archived = false, viewer = null } = {}) 
   const q = query.trim();
   if (!q) return prs;
   const parsed = parseQuery(q);
-  return prs.filter((pr) => matchesQuery(toMatchable(pr), parsed, { archived, viewer }));
+  return prs.filter((pr) => matchesQuery(toMatchable(pr), parsed, { archived, viewer: pr.viewerLogin ?? viewer }));
 }
 
 export function countMatches(prs, query, context) {

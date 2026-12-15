@@ -3,7 +3,8 @@
 // resolution, per-commit check rollups, and the viewer's own reactions have no REST field, so
 // they carry over from the previous GraphQL read where one exists.
 import { checkState, currentChecks, type PrCheck } from "./checkState.ts";
-import type { PrDetail, RawPrDetail, WorkflowRun } from "./github.ts";
+import type { PrDetail, WorkflowRun } from "./review.ts";
+import type { RawPrDetail } from "./github.ts";
 
 export type RestActor = { login: string; avatar_url: string; type?: string } | null;
 

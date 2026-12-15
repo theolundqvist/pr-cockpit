@@ -1,5 +1,5 @@
 import { countGreptileRequestsSince, prHasGreptileRequest } from "./db.ts";
-import type { PrDetail } from "./github.ts";
+import type { PrDetail } from "./review.ts";
 import type { MutationPayload } from "./mutations.ts";
 import { GREPTILE_MENTION_RE, greptileRequested } from "./poller.ts";
 import { greptileBudget } from "./settings.ts";

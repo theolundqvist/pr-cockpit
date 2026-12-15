@@ -1,7 +1,9 @@
 import { getCachedPrDetail, getPr, getSetting, openPrNumbersForBranch, recordPrWebhookActivity, setSetting } from "./db.ts";
-import { cachedViewer, ghToken, type GithubViewer, type PrDetail, type PrDetailScope } from "./github.ts";
+import type { PrDetail, PrDetailScope } from "./review.ts";
+import { cachedViewer, ghToken, type GithubViewer } from "./github.ts";
 import { withGithubUsageSource } from "./githubUsage.ts";
 import { backgroundPollAllowed, pollOnce, refreshPr, trackedRepos } from "./poller.ts";
+import { isGitLab } from "../shared/repository.ts";
 import { createPollRequester, prDetailScopeForEvent, refreshPrFromEvent } from "./eventRefresh.ts";
 import { relayConfig } from "./settings.ts";
 import { ingestActionsState, type CompactJob, type CompactRun } from "./runLogs.ts";
@@ -435,7 +437,7 @@ class RelayConnection {
     }
     if (!url) return;
     if (this.streaming && this.running) {
-      sessionRepos = await (this.deps.repos ?? trackedRepos)();
+      sessionRepos = (await (this.deps.repos ?? trackedRepos)()).filter((repo) => !isGitLab(repo));
       const signature = [...new Set(sessionRepos)].sort().join("\n");
       if (signature === this.repoSignature) return;
       this.dropStream();
@@ -465,7 +467,7 @@ class RelayConnection {
         if (eventCount > 0) lastEventAt = now();
         return;
       }
-      const repos = sessionRepos ?? await (this.deps.repos ?? trackedRepos)();
+      const repos = sessionRepos ?? (await (this.deps.repos ?? trackedRepos)()).filter((repo) => !isGitLab(repo));
       if (generation !== this.generation) return;
       this.repoSignature = [...new Set(repos)].sort().join("\n");
       if (repos.length === 0) return;

@@ -659,6 +659,11 @@ test("GitHub pull request URLs name the same PR as owner/repo#N", async () => {
     expect(new Set(paths)).toEqual(new Set(["/api/agent/pr/owner/repo/17/diff"]));
     expect(paths).toHaveLength(4);
 
+    for (const ref of ["gitlab.com/team/tools/repo!17", "https://gitlab.com/team/tools/repo/-/merge_requests/17", "pr://gitlab.com/team/tools/repo/17"]) {
+      const result = await runCli([ref, "--diff"], server.port!);
+      expect(result.exitCode).toBe(0);
+      expect(paths.at(-1)).toBe("/api/agent/pr/gitlab.com/team/tools/repo/17/diff");
+    }
     for (const ref of ["https://github.com/owner/repo/issues/17", "https://example.com/owner/repo/pull/17"]) {
       const process = Bun.spawn([join(import.meta.dir, "pr-cockpit"), ref], {
         env: { ...Bun.env, COCKPIT_PORT: String(server.port) },

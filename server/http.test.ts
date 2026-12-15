@@ -1,6 +1,8 @@
 import { beforeEach, describe, expect, setSystemTime, spyOn, test } from "bun:test";
 import { buildFetchHandler as buildLiveFetchHandler, buildPrAgentSummary, checkoutTargetFor, formatPrAgentSummary, mergeabilityNeedsRefresh, normalizeAgentMutation, reviewThreadHandle, snapshotStatus, statsExcludingFiles, trackedDetailIsStale } from "./http.ts";
-import { GithubRequestError, StalePrHeadError, githubUserFallbacks, type PrDetail } from "./github.ts";
+import type { PrDetail } from "./review.ts";
+import { StalePrHeadError } from "./review.ts";
+import { GithubRequestError, githubUserFallbacks } from "./github.ts";
 import { db, getCachedPrDetail, getPr, getSetting, listRunJobs, markActionsLeaseBootstrapped, markWorkflowRunJobsFetched, recordPrWebhookActivity, renewActionsLease, saveDiff, saveFileContents, saveRunJobLog, setMergingMark, setReviewHandoff, setSafeMergeApproval, setSetting, upsertCachedPrDetail, upsertPr, upsertPrIndex, upsertRunJob, upsertWorkflowRun } from "./db.ts";
 import { testMatcher } from "../ui/src/lib/testPath.js";
 import { setRendererInvalidationPublisher, type RendererInvalidation } from "./rendererInvalidation.ts";

@@ -2,7 +2,7 @@ import { describe, expect, test } from "bun:test";
 import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import type { PrDetail } from "./github.ts";
+import type { PrDetail } from "./review.ts";
 import {
   restCheckContexts,
   restCommitList,

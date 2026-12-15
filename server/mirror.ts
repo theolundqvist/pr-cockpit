@@ -4,6 +4,8 @@ import { lstat, mkdtemp, readdir, rm, stat } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { ghToken } from "./github.ts";
+import { isGitLab, repositoryUrl } from "../shared/repository.ts";
+import { gitlabToken, projectPath } from "./gitlabClient.ts";
 import { excludedPath } from "../shared/reviewFiles.js";
 
 const dataDir = Bun.env.COCKPIT_DATA_DIR ?? "data";
@@ -12,7 +14,7 @@ const worktreesRoot = `${dataDir}/worktrees`;
 const askpassPath = `${mirrorsRoot}/.askpass.sh`;
 
 function mirrorDirName(repo: string): string {
-  return repo.replaceAll("/", "__");
+  return isGitLab(repo) ? encodeURIComponent(repo) : repo.replaceAll("/", "__");
 }
 
 export function mirrorDir(repo: string): string {
@@ -54,14 +56,15 @@ async function git(
 
 const MIRROR_STALL_SECONDS = 60;
 
-function githubRemote(repo: string): string {
-  return `https://github.com/${repo}.git`;
+function gitRemote(repo: string): string {
+  if (isGitLab(repo)) projectPath(repo);
+  return `${repositoryUrl(repo)}.git`;
 }
 
 async function authedGit(repo: string, args: string[]): Promise<{ ok: boolean; stdout: string; stderr: string }> {
   ensureAskpass();
-  const token = await ghToken();
-  const remote = githubRemote(repo);
+  const remote = gitRemote(repo);
+  const token = isGitLab(repo) ? await gitlabToken() : await ghToken();
   const proc = Bun.spawn([
     "git",
     // The mirror authenticates with Cockpit's token over HTTPS. An ambient credential helper answers before
@@ -72,6 +75,8 @@ async function authedGit(repo: string, args: string[]): Promise<{ ok: boolean; s
     "credential.helper=",
     "-c",
     `url.${remote}.insteadOf=${remote}`,
+    "-c",
+    "http.followRedirects=false",
     ...args,
   ], {
     stdout: "pipe",
@@ -79,7 +84,7 @@ async function authedGit(repo: string, args: string[]): Promise<{ ok: boolean; s
     env: {
       ...Bun.env,
       GIT_ASKPASS: askpassPath,
-      GIT_MIRROR_TOKEN: token,
+      GIT_MIRROR_TOKEN: token ?? "",
       GIT_TERMINAL_PROMPT: "0",
       // No fetch carries a deadline, and a transfer whose socket died in sleep never ends:
       // the in-flight fetch every later diff request joins would then stay stale until restart.
@@ -106,7 +111,7 @@ export class MirrorFetchError extends Error {
 
 function mirrorFetchError(operation: "clone" | "fetch", repo: string, result: { stderr: string }): MirrorFetchError {
   if (/Invalid username or password|Invalid username or token|Authentication failed/i.test(result.stderr)) {
-    return new MirrorFetchError(`GitHub rejected mirror credentials for ${repo}`, "credentials");
+    return new MirrorFetchError(`${isGitLab(repo) ? "GitLab" : "GitHub"} rejected mirror credentials for ${repo}`, "credentials");
   }
   const detail = result.stderr
     .trim()
@@ -119,13 +124,16 @@ function mirrorFetchError(operation: "clone" | "fetch", repo: string, result: { 
   return new MirrorFetchError(`mirror ${operation} failed for ${repo}${detail ? `: ${detail}` : ""}`, kind);
 }
 
-const FETCH_REFSPECS = ["+refs/heads/*:refs/heads/*", "+refs/pull/*/head:refs/remotes/origin/pr/*"];
+function fetchRefspecs(repo: string) {
+  const requests = isGitLab(repo) ? "merge-requests" : "pull";
+  return ["+refs/heads/*:refs/heads/*", `+refs/${requests}/*/head:refs/remotes/origin/pr/*`];
+}
 
 async function ensureMirror(repo: string): Promise<void> {
   const dir = mirrorDir(repo);
   if (await Bun.file(`${dir}/HEAD`).exists()) return;
   mkdirSync(mirrorsRoot, { recursive: true });
-  const clone = await authedGit(repo, ["clone", "--bare", githubRemote(repo), dir]);
+  const clone = await authedGit(repo, ["clone", "--bare", gitRemote(repo), dir]);
   if (!clone.ok) throw mirrorFetchError("clone", repo, clone);
 }
 
@@ -260,7 +268,7 @@ export function fetchMirror(repo: string, timeoutMs?: number): Promise<void> {
     await ensureMirror(repo);
     touch(repo);
     const dir = mirrorDir(repo);
-    const result = await authedGit(repo, ["--git-dir", dir, "fetch", "--no-auto-maintenance", "--prune", "origin", ...FETCH_REFSPECS]);
+    const result = await authedGit(repo, ["--git-dir", dir, "fetch", "--no-auto-maintenance", "--prune", isGitLab(repo) ? gitRemote(repo) : "origin", ...fetchRefspecs(repo)]);
     if (!result.ok) throw mirrorFetchError("fetch", repo, result);
   });
   const ready = fetched.finally(() => inFlightFetch.delete(repo));
@@ -416,8 +424,8 @@ export async function prunePrWorktrees(
   }
   for (const entry of entries) {
     const separator = entry.indexOf("__");
-    if (separator <= 0) continue;
-    const repo = `${entry.slice(0, separator)}/${entry.slice(separator + 2)}`;
+    if (separator <= 0 && !entry.includes("%2F")) continue;
+    const repo = entry.includes("%2F") ? entry.replaceAll("%2F", "/") : `${entry.slice(0, separator)}/${entry.slice(separator + 2)}`;
     if (!(await Bun.file(`${mirrorsRoot}/${entry}/HEAD`).exists())) continue;
     const parent = `${worktreesRoot}/${entry}`;
     for (const name of await readdir(parent)) {

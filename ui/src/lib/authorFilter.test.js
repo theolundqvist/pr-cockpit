@@ -7,6 +7,11 @@ const prs = [
   { author: "bob", title: "DRAFT docs: notes" },
 ];
 
+test("me follows each service's account, not the same name on another service", () => {
+  const rows = [{ author: "ada" }, { author: "ada", viewerLogin: "grace" }, { author: "grace", viewerLogin: "grace" }];
+  expect(filterByAuthorAndDraft(rows, { author: "me" }, "ada")).toEqual([rows[0], rows[2]]);
+});
+
 test("hides drafts and narrows to an author", () => {
   expect(filterByAuthorAndDraft(prs, { author: "all", hideDrafts: false }, "ada")).toBe(prs);
   expect(filterByAuthorAndDraft(prs, { author: "all", hideDrafts: true }, "ada")).toEqual([prs[0]]);

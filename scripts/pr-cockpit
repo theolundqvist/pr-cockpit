@@ -20,7 +20,7 @@ Usage:
   pr-cockpit status
 
 REF is OWNER/REPO#N, pr://OWNER/REPO/N, or a GitHub pull request URL such as
-https://github.com/OWNER/REPO/pull/N/files#r123.
+https://github.com/OWNER/REPO/pull/N/files#r123, gitlab.com/GROUP/PROJECT!N, or a GitLab merge request URL.
 
 Mutation commands:
   comment              post a PR comment from --body-file
@@ -169,6 +169,8 @@ fi
 
 
 # A GitHub pull request URL, also without its scheme or behind prcockpit://; group 7 keeps its subpage and comment fragment.
+repo_pattern='^([A-Za-z0-9_.-]+/)+[A-Za-z0-9_.-]+$'
+gitlab_ref_pattern='^(https://)?([a-z0-9.-]+\.[a-z0-9-]+(/[A-Za-z0-9_.-]+){2,})(!|/-/merge_requests/)([1-9][0-9]*)([/?#].*)?$'
 github_ref_pattern='^(prcockpit:(//)?)?(https?://)?(www\.)?github\.com/([A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+)/pull/([1-9][0-9]*)([/?#].*)?$'
 
 if [[ "${1:-}" = "open" ]]; then
@@ -176,7 +178,9 @@ if [[ "${1:-}" = "open" ]]; then
   [[ "$#" -eq 2 ]] || usage
   if [[ "$2" =~ $github_ref_pattern ]]; then
     link="prcockpit://github.com/${BASH_REMATCH[5]}/pull/${BASH_REMATCH[6]}${BASH_REMATCH[7]}"
-  elif [[ "$2" =~ ^(pr://)?([A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+)[/#]([1-9][0-9]*)$ ]]; then
+  elif [[ "$2" =~ $gitlab_ref_pattern ]]; then
+    link="prcockpit://pr/${BASH_REMATCH[2]}/${BASH_REMATCH[5]}"
+  elif [[ "$2" =~ ^(pr://)?([A-Za-z0-9_.-]+/[A-Za-z0-9_./-]+)[/#]([1-9][0-9]*)$ ]]; then
     link="prcockpit://pr/${BASH_REMATCH[2]}/${BASH_REMATCH[3]}"
   else
     usage
@@ -431,7 +435,7 @@ fi
 if [[ "$command" = "resolve" ]]; then
   [[ -n "$ref" && "$mode" = "summary" && -z "$since" && "$comments" = "1" && "${#positionals[@]}" -eq 1 && "${positionals[0]}" =~ ^[0-9a-f]{10}$ ]] || usage
 elif [[ "$command" = "runs" ]]; then
-  [[ "$ref" =~ ^[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+$ && ( "$mode" = "summary" || "$mode" = "json" || ( "$mode" = "logs" && -n "$run_id" ) ) && -z "$since" && "$comments" = "1" && -z "$run_attempt" && "${#positionals[@]}" -eq 0 ]] || usage
+  [[ "$ref" =~ $repo_pattern && ( "$mode" = "summary" || "$mode" = "json" || ( "$mode" = "logs" && -n "$run_id" ) ) && -z "$since" && "$comments" = "1" && -z "$run_attempt" && "${#positionals[@]}" -eq 0 ]] || usage
 elif [[ "$command" = "cache-run" ]]; then
   [[ -n "$ref" && "$mode" = "summary" && -z "$since" && "$comments" = "1" && "${#positionals[@]}" -eq 1 && "${positionals[0]}" =~ ^[1-9][0-9]*$ ]] || usage
 elif [[ "$mutation_command" = "1" ]]; then
@@ -622,15 +626,18 @@ switch (operation) {
 
 
 current_repo() {
-  local remote candidate
+  local remote candidate gitlab_host="${COCKPIT_GITLAB_HOST:-gitlab.com}"
   remote=$(git config --get remote.origin.url 2>/dev/null || true)
   case "$remote" in
     git@github.com:*) candidate=${remote#git@github.com:} ;;
     https://github.com/*) candidate=${remote#https://github.com/} ;;
+    git@"$gitlab_host":*) candidate="$gitlab_host/${remote#*:}" ;;
+    https://"$gitlab_host"/*) candidate=${remote#https://} ;;
+    ssh://git@"$gitlab_host"/*) candidate=${remote#ssh://git@} ;;
     *) candidate="${COCKPIT_DEFAULT_REPO:-}" ;;
   esac
   candidate=${candidate%.git}
-  [[ "$candidate" =~ ^[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+$ ]] && printf '%s' "$candidate"
+  [[ "$candidate" =~ $repo_pattern ]] && printf '%s' "$candidate"
 }
 
 # Listeners give up instead of waiting forever; the exit status tells a caller that nothing changed.
@@ -735,7 +742,7 @@ if [[ -z "$ref" && "$command" = "listen" && -n "$run_id" ]]; then
   [[ -n "$ref" ]] || { echo "pr-cockpit: current repository is unknown; use listen OWNER/REPO --run RUN_ID" >&2; exit 2; }
 fi
 # A run on a branch without a PR (a dispatched probe, a deploy) is followed by repository alone.
-if [[ "$ref" =~ ^[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+$ && ( "$command" = "cache-run" || "$command" = "listen" ) ]]; then
+if [[ "$ref" =~ $repo_pattern && ( "$command" = "cache-run" || "$command" = "listen" ) ]]; then
   run_api="http://127.0.0.1:$port/api/agent/repo/$ref"
   if [[ "$command" = "cache-run" ]]; then
     curl --noproxy '*' -sS --fail-with-body -X POST -H "X-PR-Cockpit-CLI: 1" "$run_api/runs/${positionals[0]}/cache"
@@ -765,7 +772,7 @@ fi
 
 uri_comments=""
 number_ref_pattern='^([1-9][0-9]*)$'
-repo_path_ref_pattern='^([A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+)/([1-9][0-9]*)$'
+repo_path_ref_pattern='^([A-Za-z0-9_.-]+/[A-Za-z0-9_./-]+)/([1-9][0-9]*)$'
 repo_hash_ref_pattern='^([A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+)#([1-9][0-9]*)$'
 case "$ref" in
   pr://*)
@@ -791,6 +798,9 @@ case "$ref" in
     if [[ "$ref" =~ $repo_hash_ref_pattern ]]; then
       repo=${BASH_REMATCH[1]}
       number=${BASH_REMATCH[2]}
+    elif [[ "$ref" =~ $gitlab_ref_pattern ]]; then
+      repo=${BASH_REMATCH[2]}
+      number=${BASH_REMATCH[5]}
     elif [[ "$ref" =~ $github_ref_pattern ]]; then
       repo=${BASH_REMATCH[5]}
       number=${BASH_REMATCH[6]}
@@ -804,9 +814,8 @@ esac
 [[ "$command" != "cache-run" || -z "$uri_comments" ]] || usage
 [[ "$mutation_command" != "1" || -z "$uri_comments" ]] || usage
 [[ -z "$run_id" || -z "$uri_comments" ]] || usage
-owner=${repo%/*}
-name=${repo#*/}
-base_url="http://127.0.0.1:$port/api/agent/pr/$owner/$name/$number"
+[[ "$repo" =~ $repo_pattern && ! "$repo/" =~ (^|/)\.{1,2}/ ]] || usage
+base_url="http://127.0.0.1:$port/api/agent/pr/$repo/$number"
 
 fetch_pr_json() {
   curl --noproxy '*' -sS --fail-with-body --get \

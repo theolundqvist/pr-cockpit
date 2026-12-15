@@ -1,5 +1,6 @@
 import { getCachedPrDetail, upsertCachedPrDetail } from "./db.ts";
-import { fetchPrDetail, fetchPrDetailPart, type PrDetail, type PrDetailScope } from "./github.ts";
+import type { PrDetail, PrDetailScope } from "./review.ts";
+import { fetchPrDetail, fetchPrDetailPart } from "./providers.ts";
 import { withGithubUsageSource, type GithubUsageSource } from "./githubUsage.ts";
 import { prefetchDetailImages } from "./imageproxy.ts";
 import { createMergeabilityRetry } from "./mergeabilityRetry.ts";
@@ -45,7 +46,7 @@ export function refreshCachedPrDetail(
     invalidatePr(repo, number);
     prefetchDetailImages(detail);
     if (scope === "review") return;
-    await cacheGithubActionsForCommit(repo, number, detail.headRefOid, undefined, true)
+    await cacheGithubActionsForCommit(repo, number, detail.checksHeadOid ?? detail.headRefOid, undefined, true)
       .catch((error) => console.error(`Actions coverage refresh failed for ${repo}#${number}:`, error));
     invalidatePr(repo, number);
   });

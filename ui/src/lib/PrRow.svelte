@@ -1,4 +1,5 @@
 <script>
+  import { isGitLab, projectName, reviewNumber } from "../../../shared/repository.ts";
   import { DRAFT_PREFIX, isDraftPr } from "../../../shared/prGrouping.ts";
   import { isApprovedForSafeMerge } from "./prRowActions.js";
   import { prefs } from "./prefs.svelte.js";
@@ -82,7 +83,7 @@
       {#if descriptionChanged}
         <span class="description-dot" role="img" aria-label="Description changed" title="Description changed since you last read it"></span>
       {/if}
-      <Avatar login={pr.author} url={`https://github.com/${pr.author}.png?size=64`} size={30} />
+      <Avatar login={pr.author} url={isGitLab(pr.repo) ? pr.avatarUrl : `https://github.com/${pr.author}.png?size=64`} size={30} />
     </span>
   {/if}
   {#if badge}
@@ -122,7 +123,7 @@
         {@render meta()}
       {:else}
         {@const statsDiffer = pr.additions !== pr.rawAdditions || pr.deletions !== pr.rawDeletions}
-        <span class="num">#{pr.number}</span>
+        <span class="num">{reviewNumber(pr.repo, pr.number)}</span>
         {#if compact && pr.rank != null}
           <span class="badge" title="Pinned until merged or archived">Pinned</span>
         {/if}
@@ -141,7 +142,7 @@
           {/if}
         {/if}
         <span class="sep">·</span>
-        <span>{pr.repo.split("/")[1] ?? pr.repo}</span>
+        <span title={pr.repo}>{projectName(pr.repo)}</span>
         {#if !compact}
           {#if prefs.inboxLabels !== "off" && pr.labels?.length}
             <span class="sep">·</span>

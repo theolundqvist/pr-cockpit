@@ -4,6 +4,8 @@
   import { relativeTime } from "./time.js";
   import Kbd from "./Kbd.svelte";
   import GithubSetupModal from "./GithubSetupModal.svelte";
+  import GitLabProjects from "./GitLabProjects.svelte";
+  import { isGitLab } from "../../../shared/repository.ts";
   import { tailscaleAccess } from "./tailscaleAccess.js";
   import { showScreen } from "./usage.js";
 
@@ -43,8 +45,10 @@
   let busy = $derived(syncState === "saving" || syncState === "syncing");
   let filteredRepos = $derived(repos.filter((repo) => repo.nameWithOwner.toLowerCase().includes(filter.trim().toLowerCase())));
   let extraRepos = $derived(chosen.filter((name) => !repos.some((repo) => repo.nameWithOwner.toLowerCase() === name.toLowerCase())));
-  let coveredCount = $derived(chosen.filter((repo) => coverage?.repos?.[repo] === true).length);
-  let coverageConfirmed = $derived(chosen.length > 0 && coveredCount === chosen.length);
+  let githubRepos = $derived(chosen.filter((repo) => !isGitLab(repo)));
+  let canConnect = $derived(auth?.ok || (chosen.length && !githubRepos.length));
+  let coveredCount = $derived(githubRepos.filter((repo) => coverage?.repos?.[repo] === true).length);
+  let coverageConfirmed = $derived(githubRepos.length > 0 && coveredCount === githubRepos.length);
 
   onMount(() => {
     void loadSettings();
@@ -137,8 +141,9 @@
 
   async function checkCoverage(watch = false) {
     stopCoveragePolling();
+    if (!githubRepos.length) return;
     const request = coverageRequest;
-    const selection = [...chosen];
+    const selection = [...githubRepos];
     let attempts = 0;
     coverageState = watch ? "polling" : "checking";
     coverageError = null;
@@ -184,7 +189,7 @@
   }
 
   function review() {
-    if (authLoading || !auth?.ok || settingsState !== "ready") return;
+    if (authLoading || !canConnect || settingsState !== "ready") return;
     // Do not silently discard a repository typed without pressing Add.
     if (manualInput.trim()) {
       addManual();
@@ -215,7 +220,7 @@
   }
 
   async function beginSync() {
-    if (busy || !chosen.length || !auth?.ok || settingsState !== "ready") return;
+    if (busy || !chosen.length || !canConnect || settingsState !== "ready") return;
     stopCoveragePolling();
     const selection = [...chosen];
     syncError = null;
@@ -293,11 +298,15 @@
         <details class="permission-details"><summary>What access does Cockpit need?</summary><p>GitHub CLI handles sign-in for the app. GitHub's <code>repo</code> permission lets Cockpit read repositories and carry out your PR actions; <code>workflow</code> supports workflow-file changes. These permissions are broader than your inbox selection. You choose what Cockpit tracks next.</p></details>
       {/if}
 
+      {#if settingsState === "ready"}
+        <GitLabProjects selected={chosen} onAdd={(name) => (chosen = [...chosen, name])} />
+      {/if}
+
       {#if settingsState === "loading"}
         <div class="notice" role="status"><span class="spinner" aria-hidden="true"></span>Loading your saved repository choices…</div>
       {:else if settingsState === "failed"}
         <div class="notice failure-notice" role="alert"><strong>Could not load your settings.</strong><span>{settingsError}</span><span>Retry before choosing repositories, so your saved choices stay intact.</span><button class="link-button" type="button" onclick={loadSettings}>Retry settings</button></div>
-      {:else if auth?.ok}
+      {:else if canConnect}
         <div class="section-heading"><h2>Repositories</h2><span aria-live="polite">{chosen.length} selected</span></div>
         {#if repoError}
           <div class="notice failure-notice" role="alert"><strong>Could not discover repositories.</strong><span>{repoError}</span><span>Your choices are intact. Add a repository by name, or retry discovery.</span><button class="link-button" type="button" disabled={reposLoading} onclick={loadRepos}>Retry discovery</button></div>
@@ -320,12 +329,14 @@
         {#each extraRepos as name (name)}
           <div class="manual-repo"><span>{name}</span><button class="link-button" type="button" data-event="remove-repo" onclick={() => toggle(name)} aria-label={`Remove ${name}`}>Remove</button></div>
         {/each}
-        <label class="manual-label" for="onb-manual-repo">Add by repository name</label>
-        <div class="manual-add">
-          <input id="onb-manual-repo" class="onb-input" placeholder="owner/repository" bind:value={manualInput} oninput={() => (manualError = null)} onkeydown={(event) => event.key === "Enter" && (event.preventDefault(), addManual())} aria-invalid={!!manualError} aria-describedby={manualError ? "onb-manual-error" : undefined} spellcheck="false" autocomplete="off" />
-          <button class="secondary" type="button" onclick={addManual}>Add</button>
-        </div>
-        {#if manualError}<p id="onb-manual-error" class="field-error" role="alert">{manualError}</p>{/if}
+        {#if auth?.ok}
+          <label class="manual-label" for="onb-manual-repo">Add by repository name</label>
+          <div class="manual-add">
+            <input id="onb-manual-repo" class="onb-input" placeholder="owner/repository" bind:value={manualInput} oninput={() => (manualError = null)} onkeydown={(event) => event.key === "Enter" && (event.preventDefault(), addManual())} aria-invalid={!!manualError} aria-describedby={manualError ? "onb-manual-error" : undefined} spellcheck="false" autocomplete="off" />
+            <button class="secondary" type="button" onclick={addManual}>Add</button>
+          </div>
+          {#if manualError}<p id="onb-manual-error" class="field-error" role="alert">{manualError}</p>{/if}
+        {/if}
         <div class="actions"><span class="action-note">You can change these in Settings.</span><button class="primary" type="submit" disabled={authLoading || (!chosen.length && !MANUAL_RE.test(manualInput.trim()))}>Continue <span aria-hidden="true">→</span></button></div>
       {/if}
     {:else}
@@ -333,7 +344,8 @@
       <div class="selection-summary"><div class="section-heading"><h2>{chosen.length} {chosen.length === 1 ? "repository" : "repositories"}</h2><button class="link-button" type="button" disabled={busy} onclick={back}>Change</button></div><div class="chosen-repos">{#each chosen as name (name)}<span>{name}</span>{/each}</div></div>
 
       {#if syncState === "idle"}
-        <p class="inbox-copy">Your inbox starts with open PRs involving you in these repositories—not every PR in the organization.</p>
+        <p class="inbox-copy">Your inbox shows reviews involving you. Use All PRs to browse the rest, including public GitLab projects.</p>
+        {#if githubRepos.length}
         <section class="live-section" aria-label="Optional live updates">
           <div class="section-heading"><h2>Live updates</h2><span class="optional">Optional</span></div>
           <p>Get GitHub changes through the relay as they happen. Without it, Cockpit checks periodically instead.</p>
@@ -342,7 +354,7 @@
             {:else if coverageState === "checking"}<span class="spinner" aria-hidden="true"></span><span>Checking GitHub App coverage…</span>
             {:else if coverageState === "polling"}<span class="spinner" aria-hidden="true"></span><span>Waiting for installation. Return here after choosing repositories on GitHub.</span>
             {:else if coverageError}<span>{coverageError}</span>
-            {:else}<span>{coveredCount ? `${coveredCount} of ${chosen.length} repositories covered.` : "Not enabled for these repositories yet."}</span>{/if}
+            {:else}<span>{coveredCount ? `${coveredCount} of ${githubRepos.length} repositories covered.` : "Not enabled for these repositories yet."}</span>{/if}
           </div>
           {#if !coverageConfirmed}
             <div class="live-actions">
@@ -353,12 +365,13 @@
           {/if}
           <a class="source-link" href="https://github.com/theolundqvist/pr-cockpit/tree/main/relay-server" target="_blank" rel="noreferrer">How the relay works <span aria-hidden="true">↗</span></a>
         </section>
+        {/if}
         <div class="actions"><button class="secondary back-button" type="button" onclick={back}>Back <Kbd keys="esc" /></button><button class="primary" type="submit">{coverageConfirmed ? "Build my inbox" : "Import now"} <span aria-hidden="true">→</span></button></div>
-        {#if !coverageConfirmed}<p class="footer-note">No need to wait for live updates. You can set them up later in Settings.</p>{/if}
+        {#if githubRepos.length && !coverageConfirmed}<p class="footer-note">No need to wait for live updates. You can set them up later in Settings.</p>{/if}
       {:else}
         <div class="sync-list" aria-live="polite" aria-busy={busy}>
           <div class:complete={settingsSaved}><span class:spinner={syncState === "saving"} aria-hidden="true">{syncState === "saving" ? "" : settingsSaved ? "✓" : "·"}</span><span>{settingsSaved ? "Repository choices saved" : syncState === "saving" ? "Saving repository choices…" : "Repository choices not saved"}</span></div>
-          <div class:complete={syncState === "complete"}><span class:spinner={syncState === "syncing"} aria-hidden="true">{syncState === "syncing" ? "" : syncState === "complete" ? "✓" : "·"}</span><span>{syncState === "syncing" ? "Syncing your inbox with GitHub…" : syncState === "complete" ? "Inbox refresh finished" : "Inbox refresh"}</span></div>
+          <div class:complete={syncState === "complete"}><span class:spinner={syncState === "syncing"} aria-hidden="true">{syncState === "syncing" ? "" : syncState === "complete" ? "✓" : "·"}</span><span>{syncState === "syncing" ? "Syncing your inbox…" : syncState === "complete" ? "Inbox refresh finished" : "Inbox refresh"}</span></div>
         </div>
         {#if syncError}
           <div class="notice failure-notice" role="alert"><strong>{settingsSaved ? "Your choices are saved. Sync needs another try." : "Could not save your repository choices."}</strong><span>{syncError}</span><span>Retry, or go back to check your repositories and GitHub connection.</span></div>

@@ -3,7 +3,7 @@ import { generateKeyPairSync } from "node:crypto";
 import { chmodSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import type { PrDetail } from "./github.ts";
+import type { PrDetail } from "./review.ts";
 
 type Call = { path: string; token: string; query: string | null; variables: { ids?: string[]; after?: string; threadId?: string } };
 type Failure = { kind: string; resource: string | null; status: number; message: string };

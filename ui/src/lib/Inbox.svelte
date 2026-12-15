@@ -7,6 +7,7 @@
 </script>
 
 <script>
+  import { projectName, reviewFeatures, reviewNumber, reviewUrl } from "../../../shared/repository.ts";
   import KitchenNotifications from "./KitchenNotifications.svelte";
   import { cookingStage, isBurnt } from "../../../shared/cookingStage.js";
   import { inboxGroupId, inboxGroups, prStack, prState, topUnit as topUnitOf } from "./inboxGroups.js";
@@ -195,6 +196,7 @@
   let allPrs = $state([]);
   let allPrsLoading = $state(false);
   let allPrsError = $state(null);
+  let unavailableRepos = $state([]);
   let allPrsSeq = 0;
   let allPrsScope = null;
   let allPrsSelectedKey = null;
@@ -245,7 +247,7 @@
   let queueList = $state();
   // Media stacks share one delegated overlay, so a row's link href is what names its PR.
   function prForMedia(stack) {
-    const match = stack.closest("a.row")?.getAttribute("href")?.match(/^#\/pr\/([^/]+\/[^/]+)\/(\d+)$/);
+    const match = stack.closest("a.row")?.getAttribute("href")?.match(/^#\/pr\/(.+)\/(\d+)$/);
     return match ? (ordered.find((pr) => pr.repo === match[1] && pr.number === Number(match[2])) ?? null) : null;
   }
 
@@ -638,8 +640,9 @@
     try {
       const res = await fetchAllPrs(repos);
       if (seq !== allPrsSeq || !active || view !== "all" || scope !== JSON.stringify(selectedRepos)) return;
-      cacheView(`allPrs:${scope}`, res.prs);
-      allPrs = res.prs;
+      unavailableRepos = res.unavailableRepos ?? [];
+      allPrs = unavailableRepos.length ? [...res.prs, ...allPrs.filter((pr) => unavailableRepos.includes(pr.repo))] : res.prs;
+      cacheView(`allPrs:${scope}`, allPrs);
       allPrsRepos = [...new Set([...allPrsRepos, ...res.prs.map((pr) => pr.repo)])];
       restoreKey = null;
       const index = selectedKey === null ? -1 : visibleAllPrs.findIndex((pr) => prKey(pr) === selectedKey);
@@ -1095,7 +1098,7 @@
     if (plan.approve !== undefined) parts.push(plan.approve ? "Approve for safe merge" : "Revoke safe-merge approval");
     if (plan.pin !== undefined) parts.push(plan.pin ? "Pin" : "Unpin");
     if (plan.assignment !== undefined) parts.push(plan.assignment === null ? "Ungroup" : "Assign group");
-    if (plan.title) parts.push(`Rename on GitHub to “${plan.title}”`);
+    if (plan.title) parts.push(`Rename to “${plan.title}”`);
     return parts.join(" · ");
   }
 
@@ -1253,7 +1256,7 @@
     if (pr) keys.push({ key: "b", label: "set aside" });
     if (pr) keys.push({ key: "h", label: "remind me" });
     if (view === "all" || view === "closed") {
-      keys.push({ key: "o", label: "github" });
+      if (pr) keys.push({ key: "o", label: reviewFeatures(pr.repo).service.toLowerCase() });
       keys.push({ key: "Tab", label: view === "all" ? "recently merged" : "back to open" });
       return keys;
     }
@@ -1270,7 +1273,7 @@
       }
     }
     keys.push({ key: "⇧J / ⇧K", label: "select range" });
-    keys.push({ key: "o", label: "github" });
+    if (pr) keys.push({ key: "o", label: reviewFeatures(pr.repo).service.toLowerCase() });
     return keys;
   });
 
@@ -1283,7 +1286,7 @@
   }
 
   function openGithub(pr) {
-    window.open(externalGithubPrUrl(`https://github.com/${pr.repo}/pull/${pr.number}`), "_blank", "noopener");
+    window.open(externalGithubPrUrl(reviewUrl(pr.repo, pr.number)), "_blank", "noopener");
   }
 
   let multiRange = $derived(multiAnchor === null ? null : { lo: Math.min(multiAnchor, selected), hi: Math.max(multiAnchor, selected) });
@@ -1381,7 +1384,7 @@
       if (shouldCopyPrUrl(e)) {
         const pr = ordered[selected];
         if (pr) {
-          navigator.clipboard.writeText(`https://github.com/${pr.repo}/pull/${pr.number}`).then(() => copied.show("copied GitHub PR URL"), () => {});
+          navigator.clipboard.writeText(reviewUrl(pr.repo, pr.number)).then(() => copied.show("copied review URL"), () => {});
         }
         e.preventDefault();
         return;
@@ -1516,7 +1519,7 @@
     return () => window.removeEventListener("keydown", onKey);
   });
 
-  const repoTail = (repo) => repo.split("/")[1] ?? repo;
+  const repoTail = (repo) => projectName(repo);
 
 </script>
 
@@ -1826,7 +1829,7 @@
         oncontextmenu={(event) => openContextMenu(event, pr)}
       >
         {#snippet meta()}
-          <span class="num">#{pr.number}</span>
+          <span class="num">{reviewNumber(pr.repo, pr.number)}</span>
           <span class="sep">·</span>
           <span>{repoTail(pr.repo)}</span>
           <span class="sep">·</span>
@@ -1854,7 +1857,7 @@
       >
         {#snippet badge()}<span class="cow-badge-slot"><span class="cow-badge wait">Open</span></span>{/snippet}
         {#snippet meta()}
-          <span class="num">#{pr.number}</span>
+          <span class="num">{reviewNumber(pr.repo, pr.number)}</span>
           <span class="sep">·</span>
           <span title={pr.repo}>{repoTail(pr.repo)}</span>
           <span class="sep">·</span>
@@ -1868,6 +1871,7 @@
     <div class="inbox-layout">
       <div class="queue-list" class:states={statesLayout} bind:this={queueList}>
         {#if view === "all"}
+          {#if unavailableRepos.length && !allPrsError}<div role="alert">Couldn’t refresh {unavailableRepos.join(", ")}. Showing cached reviews where available.</div>{/if}
           {#if allPrsError}
             <div class="empty" role="alert">
               <div>Couldn't load all PRs: {allPrsError}</div>
@@ -1907,7 +1911,7 @@
           {#if error}
             <div class="empty">{error}</div>
           {:else if syncing}
-            <div class="empty">Syncing with GitHub…</div>
+            <div class="empty">Syncing reviews…</div>
           {:else if loaded && prs.length === 0}
             <div class="empty">No open pull requests involving you. Use All PRs to see every tracked repository.</div>
           {:else if !filterQuery && scopedPrs.length === 0 && prs.some(isSetAside)}

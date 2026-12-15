@@ -1,4 +1,6 @@
 import { normalizePrGrouping, type PrGrouping } from "../shared/prGrouping.ts";
+import { isGitLab, repositoryKey } from "../shared/repository.ts";
+import { gitlabHost } from "./gitlabClient.ts";
 import { clearSafeMergeApprovals, getSetting, setSetting } from "./db.ts";
 import { endGithubRestCoverage } from "./githubUsage.ts";
 import { detectHarness, normalizeHarness, type Harness } from "./harness.ts";
@@ -124,6 +126,14 @@ export function agentModel(id: string): AgentModel {
 
 const parseRepos = (raw: string): string[] => raw.split(",").map((r) => r.trim()).filter(Boolean);
 
+function normalizeRepos(input: string): string {
+  const keys = parseRepos(input).map(repositoryKey);
+  for (const key of keys) {
+    if (isGitLab(key) && !key.startsWith(`${gitlabHost}/`)) throw new Error(`GitLab projects must use ${gitlabHost}.`);
+  }
+  return [...new Set(keys)].join(",");
+}
+
 const clampInterval = (raw: number): number =>
   Number.isFinite(raw) ? Math.max(POLL_INTERVAL_FLOOR_S, Math.floor(raw)) : DEFAULT_POLL_INTERVAL_S;
 
@@ -166,7 +176,7 @@ export function configuredReplicaSshHost(): string {
 }
 
 export function seedSettings(): void {
-  if (getSetting("repos") === null) setSetting("repos", envRepos);
+  if (getSetting("repos") === null) setSetting("repos", normalizeRepos(envRepos));
   if (getSetting("poll_interval_s") === null) setSetting("poll_interval_s", String(DEFAULT_POLL_INTERVAL_S));
   if (getSetting("replica_ssh_host") === null) setSetting("replica_ssh_host", normalizeReplicaSshHost(envReplicaSshHost));
   if (getSetting("default_repo") === null) setSetting("default_repo", parseRepos(getSetting("repos") ?? "")[0] ?? "");
@@ -588,6 +598,8 @@ export function writeSettings(
   if (replicaSshHost === "" && (typeof patch.replica_ssh_host !== "string" || patch.replica_ssh_host.trim() !== "")) {
     throw new Error("invalid replica SSH host");
   }
+  const repos = patch.repos === undefined ? undefined : normalizeRepos(patch.repos);
+  const defaultRepo = patch.default_repo === undefined ? undefined : normalizeRepos(patch.default_repo);
   const quickGenerateKey = patch.quick_generate_key === undefined ? undefined : normalizeQuickGenerateKey(patch.quick_generate_key);
   const quickGenerateModel = patch.quick_generate_model === undefined
     ? undefined
@@ -609,8 +621,8 @@ export function writeSettings(
     }
   }
   if (patch.pr_grouping !== undefined) setSetting("pr_grouping", JSON.stringify(normalizePrGrouping(patch.pr_grouping)));
-  if (patch.repos !== undefined) setSetting("repos", patch.repos);
-  if (patch.default_repo !== undefined) setSetting("default_repo", patch.default_repo);
+  if (repos !== undefined) setSetting("repos", repos);
+  if (defaultRepo !== undefined) setSetting("default_repo", defaultRepo);
   if (patch.poll_interval_s !== undefined) setSetting("poll_interval_s", String(clampInterval(Number(patch.poll_interval_s))));
   if (replicaSshHost !== undefined) setSetting("replica_ssh_host", replicaSshHost);
   if (patch.per_view_window_size !== undefined) setSetting("per_view_window_size", patch.per_view_window_size ? "true" : "false");

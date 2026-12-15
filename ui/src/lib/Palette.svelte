@@ -1,4 +1,5 @@
 <script>
+  import { projectName, reviewNumber, reviewUrl } from "../../../shared/repository.ts";
   import { tick } from "svelte";
   import { fetchInbox, fetchPrIndex, searchPrs } from "./api.js";
   import { isPromptDialogOpen, isTypingTarget } from "./dom.js";
@@ -20,7 +21,7 @@
   let inputEl = $state(null);
   let searchToken;
 
-  const repoTail = (repo) => repo.split("/")[1] ?? repo;
+  const repoTail = (repo) => projectName(repo);
 
   function stateChip(state, isDraft) {
     if (isDraft) return { label: "draft", tone: "wait" };
@@ -222,7 +223,7 @@
       location.hash = `#/palette/github/${result.repo}/${result.number}`;
       return;
     }
-    window.open(externalGithubPrUrl(`https://github.com/${result.repo}/pull/${result.number}`), "_blank", "noopener");
+    window.open(externalGithubPrUrl(reviewUrl(result.repo, result.number)), "_blank", "noopener");
     close();
   }
 
@@ -322,7 +323,7 @@
             {:else}
               <span class="pr-chip badge {result.chip.tone}">{result.chip.label}</span>
               <span class="pr-title">{result.title}</span>
-              <span class="pr-ref mono">{repoTail(result.repo)}#{result.number}</span>
+              <span class="pr-ref mono" title={result.repo}>{repoTail(result.repo)}{reviewNumber(result.repo, result.number)}</span>
               {#if result.rankTone}<span class="pr-rank {result.rankTone}"></span>{/if}
             {/if}
             {#if i === selected}<Kbd keys={enterKeys} />{/if}

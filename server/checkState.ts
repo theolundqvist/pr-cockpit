@@ -1,4 +1,4 @@
-import type { PrDetail } from "./github.ts";
+import type { PrDetail } from "./review.ts";
 
 export type PrCheck = NonNullable<PrDetail["lastCommit"]["nodes"][number]["commit"]["statusCheckRollup"]>["contexts"]["nodes"][number];
 

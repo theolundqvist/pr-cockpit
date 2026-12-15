@@ -1,4 +1,5 @@
 <script>
+  import { isGitLab, repositoryUrl } from "../../../shared/repository.ts";
   import DiffView from "./DiffView.svelte";
   import { parseDiff } from "./diff.js";
   import { fetchFileHistory, fetchFileHistoryDiff } from "./api.js";
@@ -250,7 +251,7 @@
                   <span class="fh-chip">#{selected.prNumber}</span>
                 {:else}
                   <span class="fh-detail-subject">{selected.subject}</span>
-                  <a class="fh-link" href="https://github.com/{repo}/commit/{selected.sha}" target="_blank" rel="noopener">{selected.sha.slice(0, 7)}</a>
+                  <a class="fh-link" href={`${repositoryUrl(repo)}/${isGitLab(repo) ? "-/" : ""}commit/${selected.sha}`} target="_blank" rel="noopener">{selected.sha.slice(0, 7)}</a>
                 {/if}
               </div>
               <div class="fh-detail-meta">

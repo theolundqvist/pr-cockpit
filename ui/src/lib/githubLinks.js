@@ -1,8 +1,9 @@
+import { isGitLab, repositoryUrl } from "../../../shared/repository.ts";
 // Cockpit Actions routes use a cache-aware destination; body links start in Cockpit so the cache can be checked.
 export function actionsRunDestination(repo, runId, cached) {
   return cached
     ? `#/actions/run/${repo}/${runId}`
-    : `https://github.com/${repo}/actions/runs/${runId}`;
+    : `${repositoryUrl(repo)}/${isGitLab(repo) ? "-/pipelines" : "actions/runs"}/${runId}`;
 }
 
 // Cockpit page for a GitHub Actions run URL, or null when Cockpit has no such page.

@@ -1,4 +1,5 @@
 import { describe, expect, test } from "bun:test";
+import type { PrDetail } from "./review.ts";
 import {
   addAssignees,
   closePullRequest,
@@ -17,7 +18,6 @@ import {
   updatePullRequestBranch,
   updatePullRequestTitle,
   viewerRepos,
-  type PrDetail,
   reviewHunkTail,
 } from "./github.ts";
 

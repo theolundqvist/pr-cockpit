@@ -3,7 +3,8 @@ import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { backgroundQuotaAvailable, createPollOnce, nextPollDelayMs, type PollDeps } from "./poller.ts";
-import { GithubRequestError, type PrDetailScope, type SearchHit } from "./github.ts";
+import type { PrDetailScope, SearchHit } from "./review.ts";
+import { GithubRequestError } from "./github.ts";
 import type { GithubUsageSource } from "./githubUsage.ts";
 import type { PrRow, WebhookRegistrationRow } from "./db.ts";
 import type { PrRefreshUntil } from "./refreshScheduler.ts";
@@ -92,6 +93,37 @@ function hit(repo: string, number: number): SearchHit {
 function registeredKeys(): string[] {
   return registrations.map((r) => `${r.repo}#${r.number}`).sort();
 }
+
+test("a failed provider cannot retire cached rows for the other, or prevent its refresh", async () => {
+  const github = "acme/tracked";
+  const gitlab = "gitlab.com/group/acme/tracked";
+  for (const failed of [github, gitlab]) {
+    const evictions: string[] = [];
+    const refreshed: string[] = [];
+    const poll = createPollOnce({
+      ...deps,
+      trackedRepos: async () => [github, gitlab],
+      listWebhookRegistrations: () => [],
+      searchOpenPrs: async (repos) => {
+        expect(repos).toEqual([github]);
+        if (failed === github) throw new Error("offline");
+        return [hit(github, 7)];
+      },
+      gitlabSearch: async (repo) => {
+        expect(repo).toBe(gitlab);
+        if (failed === gitlab) throw new Error("offline");
+        return [hit(gitlab, 7)];
+      },
+      gitlabClosed: async () => [],
+      refreshPr: async (repo) => { refreshed.push(repo); },
+      evictStalePrs: (repo) => { evictions.push(repo); return []; },
+    });
+    await poll();
+    const available = failed === github ? gitlab : github;
+    expect(evictions).toEqual([available]);
+    expect(refreshed).toEqual([available]);
+  }
+});
 
 describe("poll-loop registration lifecycle", () => {
   beforeEach(() => {

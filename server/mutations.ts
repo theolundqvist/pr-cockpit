@@ -17,37 +17,20 @@ import {
   setMutationState,
   type MutationRow,
 } from "./db.ts";
+import type { PrDetail } from "./review.ts";
+import { writesFor } from "./providers.ts";
+import { isGitLab, reviewFeatures, validRepo } from "../shared/repository.ts";
 import {
-  addAssignees,
-  addLabels,
   addPendingInlineComment,
-  closePullRequest,
   deletePendingReviewComment,
   discardPendingReview,
   editPendingReviewComment,
   fetchPullRequestBodyRevision,
-  getViewerLogin,
-  convertPullRequestToDraft,
-  markPullRequestReadyForReview,
-  postInlineComment,
-  reopenPullRequest,
-  postIssueComment,
-  postReview,
-  postReviewCommentReply,
-  removeAssignees,
-  removeLabels,
-  removeRequestedReviewers,
-  requestReviewers,
   setGithubAutoMerge,
-  setThreadResolved,
   setCodeScanningAlertResolved,
   findCodeScanningAlert,
   submitPendingReview,
   updatePullRequestBody,
-  updatePullRequestBase,
-  updatePullRequestTitle,
-  updatePullRequestBranch,
-  type PrDetail,
 } from "./github.ts";
 import { withGithubUsageSource } from "./githubUsage.ts";
 import { pollOnce, refreshPr } from "./poller.ts";
@@ -72,7 +55,7 @@ export type MutationPayload =
   | { kind: "comment"; body: string; commentNodeId?: string }
   | { kind: "reply-to-thread"; rootCommentId: number; body: string }
   | { kind: "resolve-thread"; threadId: string; resolved: boolean; codeScanningDismissal?: { reason: string; comment?: string } }
-  | { kind: "review-verdict"; event: "APPROVE" | "REQUEST_CHANGES" | "COMMENT"; body: string; pendingReviewId?: number }
+  | { kind: "review-verdict"; headSha?: string; event: "APPROVE" | "REQUEST_CHANGES" | "COMMENT"; body: string; pendingReviewId?: number }
   | { kind: "merge"; force: boolean; baseRef: string; headSha: string; method: MergeMethod; source: MergeMethodSource }
   | { kind: "update-branch" }
   | { kind: "ready-for-review" }
@@ -86,7 +69,7 @@ export type MutationPayload =
   | { kind: "auto-merge"; enable: boolean }
   | { kind: "github-auto-merge"; enable: true; method: MergeMethod }
   | { kind: "github-auto-merge"; enable: false }
-  | { kind: "inline-comment"; path: string; line: number; side: "LEFT" | "RIGHT"; startLine?: number; startSide?: "LEFT" | "RIGHT"; body: string }
+  | { kind: "inline-comment"; headSha?: string; path: string; line: number; side: "LEFT" | "RIGHT"; startLine?: number; startSide?: "LEFT" | "RIGHT"; body: string }
   | { kind: "pending-inline-comment"; headSha: string; path: string; line: number; side: "LEFT" | "RIGHT"; startLine?: number; startSide?: "LEFT" | "RIGHT"; body: string }
   | { kind: "edit-pending-comment"; reviewId: number; commentId: number; body: string }
   | { kind: "delete-pending-comment"; reviewId: number; commentId: number }
@@ -244,9 +227,8 @@ export function enqueueMutation(params: {
     && !(params.allowPendingReviews || pendingReviewsEnabled())) {
     throw new Error("pending reviews are disabled");
   }
-  if (!/^[^/]+\/[^/]+$/.test(params.repo)) {
-    throw new Error(`invalid repo ${params.repo}`);
-  }
+  if (!validRepo(params.repo)) throw new Error(`invalid repo ${params.repo}`);
+  assertSupportedMutation(params.repo, params.payload);
   if (params.payload.kind === "edit-title" && !params.payload.title.trim()) {
     throw new Error("pull request title cannot be empty");
   }
@@ -398,38 +380,57 @@ async function writeTasks(repo: string, number: number, writes: TaskIntent[]): P
   throw new Error("Description kept changing during the checkbox write; reload and check the checklist");
 }
 
+function assertSupportedMutation(repo: string, payload: MutationPayload) {
+  const features = reviewFeatures(repo);
+  if (!features.pendingReviews && (PENDING_KINDS[payload.kind] || (payload.kind === "review-verdict" && payload.pendingReviewId !== undefined))) {
+    throw new Error("Post GitLab comments directly instead of starting a pending review.");
+  }
+  if (isGitLab(repo) && (payload.kind === "inline-comment" || (payload.kind === "review-verdict" && payload.event === "APPROVE")) && !/^[0-9a-f]{40}$/i.test(payload.headSha ?? "")) {
+    throw new Error("Review the current GitLab head before submitting.");
+  }
+  if (!features.nativeAutoMerge && (payload.kind === "github-auto-merge" || payload.kind === "auto-merge")) throw new Error("GitHub auto-merge requires a GitHub repository.");
+  if (!features.taskEdits && payload.kind === "edit-body" && payload.tasks) throw new Error("Edit the GitLab description to change its checklist.");
+  if (!features.rebaseMerge && payload.kind === "merge" && payload.method === "rebase") throw new Error("GitLab controls the merge strategy.");
+  if (!features.requestChanges && payload.kind === "review-verdict" && payload.event === "REQUEST_CHANGES") throw new Error("Leave a comment on GitLab instead.");
+}
+
 // returns whether this mutation took the PR out of the open set (merge/close), so the caller polls broadly
 async function executeMutation(row: MutationRow): Promise<boolean> {
   const payload: unknown = JSON.parse(row.payload_json);
   assertMutationPayload(payload);
+  assertSupportedMutation(row.repo, payload);
+  const remote = writesFor(row.repo);
   switch (payload.kind) {
     case "comment": {
-      const commentNodeId = await postIssueComment(row.repo, row.number, payload.body);
+      const commentNodeId = await remote.postIssueComment(row.repo, row.number, payload.body);
       row.payload_json = JSON.stringify({ ...payload, commentNodeId });
       return false;
     }
     case "reply-to-thread":
-      await postReviewCommentReply(row.repo, row.number, payload.rootCommentId, payload.body);
+      await remote.postReviewCommentReply(row.repo, row.number, payload.rootCommentId, payload.body);
       return false;
     case "resolve-thread": {
       const thread = requireResolutionThread(row.repo, row.number, payload);
-      const alertNumber = codeScanningAlertNumber(thread, row.repo)
+      const alertNumber = isGitLab(row.repo) ? null : codeScanningAlertNumber(thread, row.repo)
         ?? (isCodeScanningThread(thread) && thread ? await findCodeScanningAlert(row.repo, row.number, thread.path, thread.line) : null);
       if (alertNumber) await setCodeScanningAlertResolved(row.repo, alertNumber, payload.resolved, payload.codeScanningDismissal);
-      await setThreadResolved(row.repo, payload.threadId, payload.resolved);
+      await remote.setThreadResolved(row.repo, payload.threadId, payload.resolved);
       return false;
     }
     case "review-verdict": {
       const pr = getPr(row.repo, row.number);
-      const viewerLogin = await getViewerLogin();
+      const viewerLogin = await remote.getViewerLogin();
       let event = payload.event;
       let body = payload.body;
       if (event !== "COMMENT" && pr?.author === viewerLogin) {
+        if (isGitLab(row.repo)) throw new Error("You cannot approve your own merge request.");
         const prefix = event === "APPROVE" ? "**APPROVED**" : "**CHANGES REQUESTED**";
         body = body ? `${prefix}\n\n${body}` : prefix;
         event = "COMMENT";
       }
-      if (payload.pendingReviewId === undefined) await postReview(row.repo, row.number, event, body);
+      if (payload.pendingReviewId === undefined) {
+        await remote.postReview(row.repo, row.number, event, body, payload.headSha);
+      }
       else await submitPendingReview(row.repo, row.number, payload.pendingReviewId, event, body);
       return false;
     }
@@ -451,24 +452,24 @@ async function executeMutation(row: MutationRow): Promise<boolean> {
       return true;
     }
     case "update-branch":
-      await updatePullRequestBranch(row.repo, row.number);
+      await remote.updatePullRequestBranch(row.repo, row.number);
       return false;
     case "ready-for-review": {
-      await markPullRequestReadyForReview(row.repo, requirePrRef(row.repo, row.number).nodeId);
+      await remote.markPullRequestReadyForReview(row.repo, requirePrRef(row.repo, row.number).nodeId);
       return false;
     }
     case "convert-to-draft":
-      await convertPullRequestToDraft(row.repo, requirePrRef(row.repo, row.number).nodeId);
+      await remote.convertPullRequestToDraft(row.repo, requirePrRef(row.repo, row.number).nodeId);
       return false;
     case "close":
-      await closePullRequest(row.repo, row.number);
+      await remote.closePullRequest(row.repo, row.number);
       return true;
     case "reopen":
-      await reopenPullRequest(row.repo, row.number);
+      await remote.reopenPullRequest(row.repo, row.number);
       return false;
     case "edit-body": {
       if (!payload.tasks) {
-        await updatePullRequestBody(row.repo, row.number, payload.body);
+        await remote.updatePullRequestBody(row.repo, row.number, payload.body);
         return false;
       }
       // Ticks queued behind this one join its write; accepted ticks still awaiting the cache join its confirmation.
@@ -496,14 +497,14 @@ async function executeMutation(row: MutationRow): Promise<boolean> {
       return false;
     }
     case "edit-title":
-      await updatePullRequestTitle(row.repo, row.number, payload.title);
+      await remote.updatePullRequestTitle(row.repo, row.number, payload.title);
       return false;
     case "edit-base":
-      await updatePullRequestBase(row.repo, row.number, payload.base);
+      await remote.updatePullRequestBase(row.repo, row.number, payload.base);
       return false;
     case "inline-comment": {
-      const { headSha } = requirePrRef(row.repo, row.number);
-      await postInlineComment(row.repo, row.number, headSha, payload);
+      const headSha = payload.headSha ?? requirePrRef(row.repo, row.number).headSha;
+      await remote.postInlineComment(row.repo, row.number, headSha, payload);
       return false;
     }
     case "pending-inline-comment":
@@ -547,22 +548,22 @@ async function executeMutation(row: MutationRow): Promise<boolean> {
       await setGithubAutoMerge(requirePrRef(row.repo, row.number).nodeId, payload.enable ? payload.method : null);
       return false;
     case "assign":
-      await addAssignees(row.repo, row.number, payload.logins);
+      await remote.addAssignees(row.repo, row.number, payload.logins);
       return false;
     case "unassign":
-      await removeAssignees(row.repo, row.number, payload.logins);
+      await remote.removeAssignees(row.repo, row.number, payload.logins);
       return false;
     case "request-reviewers":
-      await requestReviewers(row.repo, row.number, payload.logins);
+      await remote.requestReviewers(row.repo, row.number, payload.logins);
       return false;
     case "unrequest-reviewers":
-      await removeRequestedReviewers(row.repo, row.number, payload.logins);
+      await remote.removeRequestedReviewers(row.repo, row.number, payload.logins);
       return false;
     case "add-labels":
-      await addLabels(row.repo, row.number, payload.labels);
+      await remote.addLabels(row.repo, row.number, payload.labels);
       return false;
     case "remove-labels":
-      await removeLabels(row.repo, row.number, payload.labels);
+      await remote.removeLabels(row.repo, row.number, payload.labels);
       return false;
   }
 }

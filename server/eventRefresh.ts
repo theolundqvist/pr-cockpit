@@ -1,4 +1,4 @@
-import type { PrDetailScope } from "./github.ts";
+import type { PrDetailScope } from "./review.ts";
 import { prKeyOf } from "./prKey.ts";
 
 // CI emits one check event per job transition; one trailing refresh keeps the cache current

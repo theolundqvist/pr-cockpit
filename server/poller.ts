@@ -1,4 +1,14 @@
-import { backgroundGithubQuota, backgroundQuotaAvailable, fetchPrDetail, isBackgroundSource, repositoryReadQuota, fetchPrDetailPart, GithubRequestError, lookupPr, searchClosedPrs, searchOpenPrs, searchRecentPrs, type PrDetail, type PrDetailScope } from "./github.ts";
+import type { PrDetail, PrDetailScope } from "./review.ts";
+import { fetchPrDetail, fetchPrDetailPart, lookupPr, searchRecentPrs } from "./providers.ts";
+import {
+  backgroundGithubQuota,
+  backgroundQuotaAvailable,
+  isBackgroundSource,
+  repositoryReadQuota,
+  GithubRequestError,
+  searchClosedPrs,
+  searchOpenPrs,
+} from "./github.ts";
 import { withGithubUsageSource, type GithubUsageSource } from "./githubUsage.ts";
 import {
   deleteWebhookRegistrationsForPr,
@@ -38,6 +48,11 @@ import { reportStorageFailure, repositoryAvailable } from "./systemIssues.ts";
 import { watchForWake } from "./wake.ts";
 import { forEachWithConcurrency } from "./concurrency.ts";
 import { webhookCoverageSince } from "./webhookCoverage.ts";
+import { isGitLab } from "../shared/repository.ts";
+import * as gitlab from "./gitlabReviews.ts";
+import { GitLabError } from "./gitlabClient.ts";
+import { reportRepositoryUnavailable } from "./systemIssues.ts";
+import type { KnownSearchHit, SearchHit } from "./review.ts";
 
 const INDEX_SWEEP_MS = 1_800_000;
 const POLL_REFRESH_CONCURRENCY = 3;
@@ -58,6 +73,7 @@ export { backgroundQuotaAvailable };
 
 // Gates background work that spends REST whichever pool its reads use: Actions listings and catalogs.
 export async function backgroundRestAllowed(repo?: string, requireInstallation = false): Promise<boolean> {
+  if (repo && isGitLab(repo)) return true;
   try {
     const quota = repo === undefined ? (await backgroundGithubQuota()).rest : await repositoryReadQuota(repo, "core", requireInstallation);
     return quota !== undefined && (quota === null || backgroundQuotaAvailable(quota));
@@ -68,6 +84,7 @@ export async function backgroundRestAllowed(repo?: string, requireInstallation =
 }
 
 export async function backgroundPollAllowed(repo?: string): Promise<boolean> {
+  if (repo && isGitLab(repo)) return true;
   try {
     if (repo !== undefined) {
       const graphql = await repositoryReadQuota(repo, "graphql");
@@ -204,7 +221,7 @@ async function refreshPrNow(
     ? await fetchPrDetail(repo, number, source, current)
     : await fetchPrDetailPart(repo, number, current, scope, source);
   if (!previous || previous.head_sha !== detail.headRefOid) {
-    fetchMirror(repo).catch((err) => console.error(`mirror fetch failed for ${repo}:`, err));
+    if (!isGitLab(repo)) fetchMirror(repo).catch((err) => console.error(`mirror fetch failed for ${repo}:`, err));
     onPrActivity(repo, number, previous !== null);
   }
   const next = prRowFromDetail(repo, number, detail, snapshotCutoffAt);
@@ -247,7 +264,7 @@ async function refreshPrNow(
     // REST round trip or more, so the checks and status above are published first and the
     // renderer is told again once the catalog lands; the refresh settles only after both,
     // but the next refresh of this PR starts without waiting for it.
-    const followUp = cacheGithubActionsForCommit(repo, number, detail.headRefOid, undefined, true)
+    const followUp = cacheGithubActionsForCommit(repo, number, detail.checksHeadOid ?? detail.headRefOid, undefined, true)
       .catch((error) => console.error(`Actions coverage refresh failed for ${repo}#${number}:`, error))
       .then(() => invalidatePr(repo, number));
     return { followUp };
@@ -267,6 +284,8 @@ export interface PollDeps {
   backgroundRestAllowed?: typeof backgroundRestAllowed;
   webhookCoveredSince?: typeof webhookCoverageSince;
   searchOpenPrs: typeof searchOpenPrs;
+  gitlabSearch?: typeof gitlab.searchOpenPrs;
+  gitlabClosed?: typeof gitlab.searchClosedPrs;
   searchRecentPrs: typeof searchRecentPrs;
   searchClosedPrs: typeof searchClosedPrs;
   getPr: typeof getPr;
@@ -283,6 +302,31 @@ export interface PollDeps {
   publishPollCompleted: typeof publishPollCompleted;
 }
 
+// GitHub batches personal searches across repositories; GitLab pages one project at a time.
+// Only a complete response for a scope can retire its rows or handoffs.
+async function searchInbox(deps: PollDeps, repos: string[], githubAllowed: boolean, known: KnownSearchHit) {
+  const github = repos.filter((repo) => !isGitLab(repo));
+  const groups = repos.filter(isGitLab).map((repo) => [repo]);
+  if (github.length && githubAllowed) groups.unshift(github);
+  const hits: SearchHit[] = [];
+  const covered = new Set<string>();
+  const errors: unknown[] = [];
+  await forEachWithConcurrency(groups, POLL_REFRESH_CONCURRENCY, async (group) => {
+    const repo = group[0]!;
+    try {
+      const result = await (isGitLab(repo) ? (deps.gitlabSearch ?? gitlab.searchOpenPrs)(repo) : deps.searchOpenPrs(group, known));
+      for (const key of group) covered.add(key);
+      hits.push(...result);
+    } catch (error) {
+      if (error instanceof GitLabError && [401, 403, 404].includes(error.status)) reportRepositoryUnavailable(repo);
+      errors.push(error);
+    }
+  });
+  if (errors.length && !covered.size) throw errors[0];
+  for (const error of errors) reportPollFailure(error, "partial inbox refresh");
+  return { hits, covered };
+}
+
 export function createPollOnce(deps: PollDeps): () => Promise<{ checked: number; refreshed: number }> {
   let inFlightPoll: Promise<{ checked: number; refreshed: number }> | null = null;
   let trailingPoll: Promise<{ checked: number; refreshed: number }> | null = null;
@@ -295,6 +339,7 @@ export function createPollOnce(deps: PollDeps): () => Promise<{ checked: number;
   // When a search last found each PR matching its cached head, update time, and CI; such a PR is
   // not refreshed, so its fetched_at alone would never let a REST search vouch for it again.
   const confirmedAt = new Map<string, number>();
+  const lastGitLabSweep = new Map<string, number>();
   let indexSweep: Promise<void> | null = null;
   let mirrorPrune: Promise<void> | null = null;
 
@@ -321,7 +366,11 @@ export function createPollOnce(deps: PollDeps): () => Promise<{ checked: number;
       deps.publishPollCompleted(lastPollAt);
       return { checked: 0, refreshed: 0 };
     }
-    const searchAllowed = await deps.backgroundPollAllowed();
+    const searchAllowed = searchRepos.some((repo) => !isGitLab(repo)) && await deps.backgroundPollAllowed().catch((error) => {
+      if (!searchRepos.some(isGitLab)) throw error;
+      reportPollFailure(error, "GitHub quota");
+      return false;
+    });
     // The repo-wide recent-runs listing (two ~2.5s pages per repo) feeds only the Actions page,
     // so the poll neither waits for it nor stacks a second one behind a listing still running.
     // Awaiting it held every poll, and the merges and refreshes awaiting a poll, ~4s past its
@@ -345,10 +394,10 @@ export function createPollOnce(deps: PollDeps): () => Promise<{ checked: number;
       });
     }
     // Personal search may be paused while installation-backed Actions reads remain available.
-    if (!searchAllowed) return { checked: 0, refreshed: 0 };
+    if (!searchAllowed && !searchRepos.some(isGitLab)) return { checked: 0, refreshed: 0 };
 
     const searchedAt = Date.now();
-    const hits = await deps.searchOpenPrs(searchRepos, (repo, number, updatedAt) => {
+    const { hits, covered } = await searchInbox(deps, searchRepos, searchAllowed, (repo, number, updatedAt) => {
       const cached = deps.getPr(repo, number);
       if (!cached || cached.updated_at !== updatedAt) return null;
       // CI moves without touching updatedAt; only webhooks covering the time since this state was last known reveal it.
@@ -358,6 +407,10 @@ export function createPollOnce(deps: PollDeps): () => Promise<{ checked: number;
       return { headRefOid: cached.head_sha, ciState: cached.ci_status };
     });
     const nextOpenInboxKeys = new Set(hits.map((hit) => prKeyOf(hit.repo, hit.number)));
+    for (const key of openInboxKeys) {
+      const repo = key.slice(0, key.lastIndexOf("#"));
+      if (!covered.has(repo) && keepRepos.includes(repo)) nextOpenInboxKeys.add(key);
+    }
     const openInboxChanged = nextOpenInboxKeys.size !== openInboxKeys.size
       || [...nextOpenInboxKeys].some((key) => !openInboxKeys.has(key));
     openInboxKeys = nextOpenInboxKeys;
@@ -371,7 +424,8 @@ export function createPollOnce(deps: PollDeps): () => Promise<{ checked: number;
         if (detail.kitchenEnteredAt === undefined && detail.labels?.nodes.some((label) => label.name.trim().toLowerCase() === "order")) return true;
       }
       // fetched_at deliberately stays put: thread resolution moves none of these fields, so only detail staleness repairs it.
-      const unchanged = !!cached && cached.head_sha === hit.headRefOid && cached.updated_at === hit.updatedAt && cached.ci_status === hit.ciState;
+      const unchanged = !!cached && cached.head_sha === hit.headRefOid && cached.updated_at === hit.updatedAt
+        && (isGitLab(hit.repo) ? cached.ci_status !== "PENDING" && searchedAt - Date.parse(cached.fetched_at) < 300_000 : cached.ci_status === hit.ciState);
       if (unchanged) confirmedAt.set(prKeyOf(hit.repo, hit.number), searchedAt);
       return !unchanged;
     });
@@ -387,13 +441,13 @@ export function createPollOnce(deps: PollDeps): () => Promise<{ checked: number;
     });
 
     const registrationMembershipChanged = await reconcileRegistrations(
-      searchableRegistrations,
-      new Set(hits.map((hit) => prKeyOf(hit.repo, hit.number))),
+      searchableRegistrations.filter((registration) => covered.has(registration.repo)),
+      nextOpenInboxKeys,
     );
 
     // Registrations still open after reconciling keep their rows, including in repositories nobody tracks.
     const openRegistrations = deps.listWebhookRegistrations();
-    for (const repo of searchRepos) {
+    for (const repo of covered) {
       const keepNumbers = [...hits, ...openRegistrations].filter((entry) => entry.repo === repo).map((entry) => entry.number);
       // A PR leaves the open search when it merges or closes; a merge event that was lost, or read
       // GitHub before the merge showed, would otherwise leave its stored snapshot open until reloaded.
@@ -406,7 +460,7 @@ export function createPollOnce(deps: PollDeps): () => Promise<{ checked: number;
     // The index sweep (~1-2.5s of searches every 30 minutes) feeds only All PRs and titles,
     // so the poll does not wait for it; upsertPrIndex keeps its older results from winning.
     if (!indexSweep) {
-      indexSweep = sweepPrIndexIfDue(repos)
+      indexSweep = sweepPrIndexIfDue(repos.filter((repo) => covered.has(repo)))
         .catch((error) => console.error("pr-index sweep failed:", error))
         .finally(() => {
           indexSweep = null;
@@ -446,13 +500,21 @@ export function createPollOnce(deps: PollDeps): () => Promise<{ checked: number;
     const sweepStartedAt = Date.now();
     lastIndexSweepAt = sweepStartedAt;
     const closedSince = closedSweptAt === null ? null : new Date(closedSweptAt - CLOSED_SWEEP_OVERLAP_MS).toISOString();
+    const github = repos.filter((repo) => !isGitLab(repo));
     const sweeps = await Promise.allSettled([
       ...repos.map((repo) => deps.searchRecentPrs(repo)),
-      deps.searchClosedPrs(repos, closedSince).then(({ items, failures }) => {
-        for (const failure of failures) console.error(`closed PR search failed for ${failure.repo}:`, failure.error);
-        if (failures.length === 0) closedSweptAt = sweepStartedAt;
+      ...repos.filter(isGitLab).map(async (repo) => {
+        const last = lastGitLabSweep.get(repo);
+        const since = last ? new Date(last - CLOSED_SWEEP_OVERLAP_MS).toISOString() : null;
+        const items = await (deps.gitlabClosed ?? gitlab.searchClosedPrs)(repo, since);
+        lastGitLabSweep.set(repo, sweepStartedAt);
         return items;
       }),
+      ...(github.length ? [deps.searchClosedPrs(github, closedSince).then(({ items, failures }) => {
+        for (const failure of failures) console.error(`closed PR search failed for ${failure.repo}:`, failure.error);
+        if (!failures.length) closedSweptAt = sweepStartedAt;
+        return items;
+      })] : []),
     ]);
     let changed = false;
     for (const sweep of sweeps) {
@@ -510,7 +572,7 @@ export const pollOnce = createPollOnce({
   publishPollCompleted,
 });
 function reportPollFailure(error: unknown, operation: string): void {
-  if (reportStorageFailure(error) || error instanceof GithubRequestError) {
+  if (reportStorageFailure(error) || error instanceof GithubRequestError || error instanceof GitLabError) {
     console.warn(`${operation} failed:`, error);
     return;
   }

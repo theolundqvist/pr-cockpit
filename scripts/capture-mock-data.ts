@@ -10,6 +10,7 @@ import {
   writeFileSync,
 } from "node:fs";
 import { dirname, join, resolve } from "node:path";
+import type { FileHistoryDiff, PrDetail } from "../server/review.ts";
 import {
   fetchDiff,
   fetchFileContents,
@@ -17,8 +18,6 @@ import {
   fetchFileHistoryDiff,
   fetchPrDetail,
   getViewerLogin,
-  type FileHistoryDiff,
-  type PrDetail,
 } from "../server/github.ts";
 import { extractGithubMedia } from "../server/githubMedia.ts";
 

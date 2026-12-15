@@ -1,7 +1,7 @@
 import { expect, test } from "bun:test";
 import { chromium } from "playwright";
 
-const moduleSource = Bun.file(new URL("./prRefs.js", import.meta.url));
+const { outputs: [moduleSource] } = await Bun.build({ entrypoints: [new URL("./prRefs.js", import.meta.url).pathname], target: "browser" });
 
 test("bare PR references link before and after title enrichment", async () => {
   const browser = await chromium.launch({ headless: true });
@@ -18,9 +18,9 @@ test("bare PR references link before and after title enrichment", async () => {
 
     const refs = await page.evaluate(async () => {
       const { linkifyBareRefs } = await import("/prRefs.js");
-      const render = (title) => {
-        const doc = new DOMParser().parseFromString("<p>Fixes #6275.</p>", "text/html");
-        linkifyBareRefs(doc, "example-org/webapp", () => title);
+      const render = (title, repo = "example-org/webapp", marker = "#") => {
+        const doc = new DOMParser().parseFromString(`<p>Fixes ${marker}6275.</p>`, "text/html");
+        linkifyBareRefs(doc, repo, () => title);
         const link = doc.querySelector("a");
         return {
           text: link.textContent,
@@ -32,9 +32,11 @@ test("bare PR references link before and after title enrichment", async () => {
       return {
         cold: render(null),
         cached: render("Chunk calendar bulk upserts"),
+        gitlab: render(null, "gitlab.com/group/api", "!"),
       };
     });
 
+    expect(refs.gitlab).toMatchObject({ text: "!6275", href: "https://gitlab.com/group/api/-/merge_requests/6275" });
     expect(refs.cold).toEqual({
       text: "#6275",
       href: "https://github.com/example-org/webapp/issues/6275",

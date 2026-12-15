@@ -1,10 +1,11 @@
+import { isGitLab, reviewRef, validRepo } from "../../../shared/repository.ts";
 // GitHub names one comment on a pull request page by its URL fragment. The PR route carries the same
 // token as `?comment=`, so permalinks, prcockpit:// deep links, and in-app links share one grammar.
 const TARGET_RE = /^(discussion_r|issuecomment-|pullrequestreview-)([1-9][0-9]*)$/;
 const KINDS = { "discussion_r": "review-comment", "issuecomment-": "issue-comment", "pullrequestreview-": "review" };
 // A GitHub pull request page, also pasted without its scheme or behind prcockpit://.
 const GITHUB_PR_RE = /^(?:prcockpit:(?:\/\/)?)?(?:https?:\/\/)?(?:www\.)?github\.com\/([A-Za-z0-9_.-]+)\/([A-Za-z0-9_.-]+)\/pull\/([1-9][0-9]*)(?:\/([A-Za-z]*)[^?#]*)?(?:\?[^#]*)?(?:#(.*))?$/i;
-const COCKPIT_PR_RE = /^prcockpit:\/\/pr\/([A-Za-z0-9_.-]+)\/([A-Za-z0-9_.-]+)\/([1-9][0-9]*)(?:\?comment=([^&#]+))?$/i;
+const COCKPIT_PR_RE = /^prcockpit:\/\/pr\/([A-Za-z0-9_.-]+)\/([A-Za-z0-9_./-]+)\/([1-9][0-9]*)(?:\?comment=([^&#]+))?$/i;
 const PAGE_TABS = { files: "files", changes: "files", checks: "actions" };
 
 /** @returns {{ kind: "review-comment" | "issue-comment" | "review", id: number, token: string } | null} */
@@ -23,9 +24,15 @@ export function prHash(repo, number, target = null, tab = null) {
 // `tab` is the Cockpit tab it maps to, and a comment fragment (Files names one `#r<id>`) is the target.
 export function parsePrLink(text) {
   const link = typeof text === "string" ? text.trim() : "";
+  const gitlab = reviewRef(link);
+  if (gitlab && isGitLab(gitlab.repo)) {
+    const page = link.match(/\/-\/merge_requests\/\d+\/(diffs|pipelines)\b/)?.[1] ?? "";
+    return { ...gitlab, page, tab: page === "diffs" ? "files" : page === "pipelines" ? "actions" : null, target: null };
+  }
   const cockpit = link.match(COCKPIT_PR_RE);
   if (cockpit) {
     const [, owner, repo, number, token] = cockpit;
+    if (!validRepo(`${owner}/${repo}`)) return null;
     return { repo: `${owner}/${repo}`, number: Number(number), page: "", tab: null, target: parseCommentTarget(token) };
   }
   const match = link.match(GITHUB_PR_RE);

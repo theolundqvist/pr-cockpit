@@ -1,4 +1,5 @@
 import type { Subprocess } from "bun";
+import { isGitLab } from "../shared/repository.ts";
 import { listWebhookRegistrations } from "./db.ts";
 import { beginUnmeteredGithubCliOperation } from "./githubUsage.ts";
 import { cockpitWebhooksEnabled, settingsRepos } from "./settings.ts";
@@ -96,8 +97,8 @@ function spawnForwarder(repo: string, port: number): void {
 }
 
 export function eligibleWebhookRepos(): Set<string> {
-  const repos = new Set(settingsRepos());
-  for (const registration of listWebhookRegistrations()) repos.add(registration.repo);
+  const repos = new Set(settingsRepos().filter((repo) => !isGitLab(repo)));
+  for (const registration of listWebhookRegistrations()) if (!isGitLab(registration.repo)) repos.add(registration.repo);
   return repos;
 }
 

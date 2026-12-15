@@ -1,6 +1,8 @@
 <script>
   import { tick, untrack } from "svelte";
   import { normalizePrGrouping } from "../../../shared/prGrouping.ts";
+  import { isGitLab } from "../../../shared/repository.ts";
+  import GitLabProjects from "./GitLabProjects.svelte";
   import { fetchQuickGenerateConfig, fetchQuickGenerateModels, fetchRelayCoverage, fetchRelayStatus, fetchSettings, saveSettings } from "./api.js";
   import { cachedView, cacheView } from "./detailCache.js";
   import { setCodeTheme, setFonts, setScales, setTheme } from "./theme.svelte.js";
@@ -316,7 +318,8 @@
     notifications = s.notifications ?? defaultNotificationSettings();
   }
 
-  let relayOrg = $derived(configuredRepos[0]?.split("/")[0] ?? "");
+  let githubRepos = $derived(configuredRepos.filter((repo) => !isGitLab(repo)));
+  let relayOrg = $derived(githubRepos[0]?.split("/")[0] ?? "");
 
   function relTime(ts) {
     const secs = Math.max(0, Math.round((Date.now() - ts) / 1000));
@@ -633,11 +636,12 @@
             </div>
           {/if}
 
-          <label class="field field-wide">
-            <span class="label">Repositories</span>
-            <span class="hint">One owner/name per line.</span>
-            <textarea class="input mono" rows={Math.max(3, repos.split("\n").length)} bind:value={repos} spellcheck="false"></textarea>
-          </label>
+          <div class="field field-wide">
+            <label class="label" for="workspace-repos">Repositories</label>
+            <span class="hint">One GitHub owner/name or GitLab project URL per line.</span>
+            <textarea id="workspace-repos" class="input mono" rows={Math.max(3, repos.split("\n").length)} bind:value={repos} spellcheck="false"></textarea>
+            <GitLabProjects selected={configuredRepos} onAdd={(name) => (repos = [...configuredRepos, name].join("\n"))} />
+          </div>
 
           <label class="field">
             <span class="label">Default repository</span>
@@ -816,7 +820,7 @@
             {/if}
             {#if relayInfo?.url && relayCoverage}
               <div class="coverage-list">
-                {#each configuredRepos as repo}
+                {#each githubRepos as repo}
                   <div class="coverage-row">
                     <span class="coverage-repo">{repo}</span>
                     {#if relayCoverage.repos?.[repo] === true}
@@ -1161,9 +1165,9 @@
           <div class="disclosure-body">
         <div class="field">
           <span class="hint">Failing checks, conflicts and open threads still block merging.</span>
-          {#if configuredRepos.length}
+          {#if githubRepos.length}
             <div class="repo-toggles">
-              {#each configuredRepos as repo}
+              {#each githubRepos as repo}
                 <label class="check-field">
                   <input class="check" type="checkbox" checked={forceMergeRepos.includes(repo)} onchange={() => toggleForceMerge(repo)} />
                   <span class="check-label mono">{repo}</span>
@@ -1259,7 +1263,7 @@
             <label class="field">
               <span class="label">Repository</span>
               <select class="input" bind:value={releaseStatus.repo}>
-                {#each configuredRepos as repo}<option value={repo}>{repo}</option>{/each}
+                {#each githubRepos as repo}<option value={repo}>{repo}</option>{/each}
               </select>
             </label>
             <label class="field">

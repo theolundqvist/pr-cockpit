@@ -1,4 +1,5 @@
 <script>
+  import { isGitLab, reviewFeatures, reviewNumber, reviewUrl } from "../../../shared/repository.ts";
   import { isSetAside, putAside, bringBack } from "./setAside.svelte.js";
   import { flushSync, onDestroy, tick, untrack } from "svelte";
   import {
@@ -101,6 +102,8 @@
   ];
 
   let { repo, number, tab, actionSha = null, actionJob = null, historyPath = null, historySymbol = null, commentTarget = null, refreshRevision = 0 } = $props();
+  let features = $derived(reviewFeatures(repo));
+  let pendingEnabled = $derived(features.pendingReviews && prefs.pendingReviewsEnabled);
   let handledRefreshRevision = refreshRevision;
   loadPrIndex();
 
@@ -315,25 +318,25 @@
   });
 
   async function loadPendingReview(token = activeFetch) {
-    if (!prefs.pendingReviewsEnabled) return;
+    if (!pendingEnabled) return;
     pendingReviewState = "loading";
     pendingReviewError = null;
     try {
       const result = await fetchPendingReview(repo, number);
-      if (token !== activeFetch || !prefs.pendingReviewsEnabled) return;
+      if (token !== activeFetch || !pendingEnabled) return;
       const previousId = pendingReview?.id;
       pendingReview = result.review;
       if (pendingReview?.body && pendingReview.id !== previousId && !verdictBody.trim()) verdictBody = pendingReview.body;
       pendingReviewState = "ready";
     } catch (reason) {
-      if (token !== activeFetch || !prefs.pendingReviewsEnabled) return;
+      if (token !== activeFetch || !pendingEnabled) return;
       pendingReviewError = String(reason);
       pendingReviewState = "error";
     }
   }
 
   $effect(() => {
-    if (!prefs.pendingReviewsEnabled) {
+    if (!pendingEnabled) {
       pendingReview = null;
       pendingReviewState = "idle";
       pendingReviewError = null;
@@ -371,8 +374,9 @@
     return c ? { base: c.parents.nodes[0].oid, head: c.oid } : null;
   });
 
-  let commentable = $derived(rangeKey === "all");
-  let fileEditable = $derived(!!pr && !pendingCommit && rangeKey === "all" && commentable && pr.state.toUpperCase() === "OPEN");
+  let signedOut = $derived(isGitLab(repo) && !!pr && !pr.viewerLogin);
+  let commentable = $derived(!signedOut && rangeKey === "all");
+  let fileEditable = $derived(!!pr && (!isGitLab(repo) || pr.headRepository?.nameWithOwner === repo) && !pendingCommit && rangeKey === "all" && commentable && pr.state.toUpperCase() === "OPEN");
 
   function applyAsyncPrDetail(detail, pending) {
     if (pending !== pendingCommit) return false;
@@ -885,7 +889,7 @@
       const anyCompleted = pendingBefore.some((mutation) => !stillPresent.has(mutation.id));
       if (anyCompleted) {
         await reloadPr();
-        if (prefs.pendingReviewsEnabled && pendingBefore.some((mutation) => !stillPresent.has(mutation.id) && mutationAffectsPendingReview(mutation.kind))) {
+        if (pendingEnabled && pendingBefore.some((mutation) => !stillPresent.has(mutation.id) && mutationAffectsPendingReview(mutation.kind))) {
           await loadPendingReview();
         }
       }
@@ -922,7 +926,7 @@
   let pendingReviewStarting = $derived(!pendingReview && queuedReviewCommentCount > 0);
 
   async function submitInlineComment(comment) {
-    await enqueueMutation(repo, number, { kind: "inline-comment", ...comment });
+    await enqueueMutation(repo, number, { kind: "inline-comment", headSha: pr.headRefOid, ...comment });
     await refreshMutations();
   }
 
@@ -964,7 +968,7 @@
   }
 
   async function submitComment() {
-    if (commentSubmitting || !commentDraft.trim()) return;
+    if (signedOut || commentSubmitting || !commentDraft.trim()) return;
     commentSubmitting = true;
     try {
       await enqueueMutation(repo, number, { kind: "comment", body: commentDraft });
@@ -1176,7 +1180,7 @@
   // Ticks only carry intents; the server applies every queued tick to GitHub's current copy in one write.
   let descriptionEl = $state(null);
   let descriptionHtml = $derived(renderMarkdown(displayBody));
-  let tasksEnabled = $derived(!editingBody && !bodyRewrite);
+  let tasksEnabled = $derived(features.taskEdits && !editingBody && !bodyRewrite);
   let displayTasks = $derived(tasksEnabled ? taskMarkers(displayBody) : []);
   let taskSends = Promise.resolve();
 
@@ -1278,7 +1282,8 @@
   let verdictBodyFocused = $state(false);
   let reviewMenuOpen = $state(false);
   let verdictMutation = $derived(mutations.find((m) => m.kind === "review-verdict"));
-  let reviewOptions = $derived(pr?.viewerIsAuthor ? VERDICT_OPTIONS.filter((option) => option.value === "COMMENT") : VERDICT_OPTIONS);
+  let reviewOptions = $derived(VERDICT_OPTIONS.filter(({ value }) =>
+    value === "COMMENT" || (!pr?.viewerIsAuthor && (features.requestChanges || value === "APPROVE"))));
   let selectedVerdict = $derived(reviewOptions.find((option) => option.value === verdictEvent) ?? reviewOptions[0]);
 
   async function submitVerdict() {
@@ -1286,15 +1291,20 @@
       verdictSubmitting ||
       pendingReviewStale ||
       pendingReviewMutationBusy ||
-      (prefs.pendingReviewsEnabled && pendingReviewState !== "ready")
+      (pendingEnabled && pendingReviewState !== "ready")
     ) return;
     reviewMenuOpen = false;
+    if (isGitLab(repo) && selectedVerdict.value === "APPROVE" && verdictBody.trim()) {
+      verdictError = "Choose Comment to post your message, then approve separately.";
+      return;
+    }
     verdictSubmitting = true;
     verdictError = "";
     try {
       await enqueueMutation(repo, number, {
         kind: "review-verdict",
-        event: verdictEvent,
+        event: selectedVerdict.value,
+        headSha: pr.headRefOid,
         body: verdictBody,
         ...(pendingReview ? { pendingReviewId: pendingReview.id } : {}),
       });
@@ -1322,12 +1332,13 @@
   let mergeMenuOpen = $state(false);
   let mergeMethodBusy = $state(false);
   let quotaStatus = $derived(quotaImpact(quota.resources, { restFallback: prefs.restFallbackEnabled, repo }));
-  let mergeBlockedByQuota = $derived(quotaStatus.mergeBlocked);
+  let mergeBlockedByQuota = $derived(!isGitLab(repo) && quotaStatus.mergeBlocked);
   let quotaMergeModal = $state(false);
 
   // an empty GitHub pool makes the merge call fail, so ask for confirmation only when
   // Cockpit can actually carry it out and offer GitHub's own merge button otherwise
   function requestMerge(force = false) {
+    if (signedOut) return;
     if (mergeBlockedByQuota) {
       quotaMergeModal = true;
       return;
@@ -1338,7 +1349,7 @@
   }
 
   function requestForceMergeShortcut() {
-    if (mergeMutation) return false;
+    if (mergeMutation || isGitLab(repo)) return false;
     const action = forceMergeShortcutAction(pr, mergeGate);
     if (action === null) return false;
     requestMerge(action === "force");
@@ -1356,11 +1367,11 @@
     await submitMerge(force);
   }
 
-  const mergeMethods = [
+  let mergeMethods = $derived([
     { value: "squash", label: "Squash and merge" },
-    { value: "merge", label: "Create a merge commit" },
-    { value: "rebase", label: "Rebase and merge" },
-  ];
+    { value: "merge", label: isGitLab(repo) ? "Use project merge strategy" : "Create a merge commit" },
+    ...(features.rebaseMerge ? [{ value: "rebase", label: "Rebase and merge" }] : []),
+  ]);
 
   async function chooseMergeMethod(method) {
     mergeMethodBusy = true;
@@ -1720,7 +1731,7 @@
   });
 
   let mergedState = $derived(!!pr && pr.state.toUpperCase() === "MERGED");
-  let canReview = $derived(!mergedState && !pr?.viewerIsAuthor);
+  let canReview = $derived(!signedOut && !mergedState && !pr?.viewerIsAuthor);
   let onLocalBranch = $derived(!!pr && pr.localBranch === pr.headRefName);
   let hasConflicts = $derived(!!pr && (pr.mergeable === "CONFLICTING" || pr.mergeStateStatus === "DIRTY"));
 
@@ -1826,7 +1837,7 @@
   function conflictFixPrompt() {
     if (!pr) return "";
     const paths = conflictFiles.map((path) => `- ${path}`).join("\n");
-    return `Resolve the merge conflicts on ${repo} PR #${number}.\n\nPR: https://github.com/${repo}/pull/${number}\nBranch: ${pr.headRefName}\nBase: ${pr.baseRefName}\n\nConflicting files:\n${paths}\n\nFetch origin/${pr.baseRefName} and merge it into ${pr.headRefName}. Resolve every conflict faithfully, preserving the intent of both sides. Do not change unrelated code. Run the narrowest relevant validation, commit the merge resolution, and push only to ${pr.headRefName}.`;
+    return `Resolve the merge conflicts on ${repo} PR #${number}.\n\nPR: ${reviewUrl(repo, number)}\nBranch: ${pr.headRefName}\nBase: ${pr.baseRefName}\n\nConflicting files:\n${paths}\n\nFetch origin/${pr.baseRefName} and merge it into ${pr.headRefName}. Resolve every conflict faithfully, preserving the intent of both sides. Do not change unrelated code. Run the narrowest relevant validation, commit the merge resolution, and push only to ${pr.headRefName}.`;
   }
 
   function copyConflictFixPrompt() {
@@ -1839,7 +1850,7 @@
 
   let mergeGate = $derived.by(() => evalMergeGate(pr, rollup?.state ?? null));
 
-  let forceMergeAvailable = $derived.by(() => evalForceMerge(pr, mergeGate));
+  let forceMergeAvailable = $derived(!isGitLab(repo) && evalForceMerge(pr, mergeGate));
 
   let updateMutation = $derived(mutations.find((m) => m.kind === "update-branch"));
 
@@ -2514,7 +2525,7 @@
 
   $effect(() => {
     const request = commentRequest;
-    if (!request || !pr || (prefs.pendingReviewsEnabled && pendingReviewState === "loading")) return;
+    if (!request || !pr || (pendingEnabled && pendingReviewState === "loading")) return;
     void [publishedThreads, tab, diffState];
     // Revealing flushes and scrolls the page, which waits until this effect's update has finished.
     queueMicrotask(() => {
@@ -2801,7 +2812,7 @@
       }
       if (shouldCopyPrUrl(e)) {
         if (pr) {
-          navigator.clipboard.writeText(`https://github.com/${repo}/pull/${number}`).then(() => copied.show("copied GitHub PR URL"), () => {});
+          navigator.clipboard.writeText(reviewUrl(repo, number)).then(() => copied.show("copied review URL"), () => {});
         }
         e.preventDefault();
         return;
@@ -2997,7 +3008,7 @@
   let mergeKey = $derived(
     mergeGate.action === "update" ? { key: "u", label: "update branch" } : { key: "m", label: "merge" },
   );
-  let fixerDef = $derived(keybindAgents.find((a) => a.id === "fixer"));
+  let fixerDef = $derived(features.nativeAutoMerge && keybindAgents.find((a) => a.id === "fixer"));
   let autoMergeKeys = $derived(fixerDef ? [{ key: fixerDef.keybind, label: pr?.autoMergeEnabled ? "disarm bot" : "auto-merge bot" }] : []);
   let agentActionKeys = $derived(
     keybindAgents.flatMap((a) => {
@@ -3023,7 +3034,7 @@
     mergeKey,
     { key: "x", label: "close" },
     ...autoMergeKeys,
-    { key: "o", label: "github" },
+    { key: "o", label: features.service.toLowerCase() },
     { key: "b", label: isSetAside({ repo, number }) ? "bring back" : "set aside" },
     ...localCheckoutKeys,
     { key: "esc", label: "back" },
@@ -3043,7 +3054,7 @@
     { key: "q", label: "request review" },
     mergeKey,
     ...autoMergeKeys,
-    { key: "o", label: "github" },
+    { key: "o", label: features.service.toLowerCase() },
     { key: "b", label: isSetAside({ repo, number }) ? "bring back" : "set aside" },
     ...localCheckoutKeys,
     { key: "esc", label: "back" },
@@ -3051,7 +3062,7 @@
   let tabKeys = $derived([
     { key: "⌘1 / ⌘2 / ⌘3 / ⌘4", label: "switch tab" },
     { key: "x", label: "close" },
-    { key: "o", label: tab === "actions" && actionsRunUrl ? "github run" : "github" },
+    { key: "o", label: tab === "actions" && actionsRunUrl ? (isGitLab(repo) ? "gitlab pipeline" : "github run") : features.service.toLowerCase() },
     { key: "b", label: isSetAside({ repo, number }) ? "bring back" : "set aside" },
     ...localCheckoutKeys,
     { key: "esc", label: "back" },
@@ -3067,7 +3078,7 @@
       <header class="pr-head">
         <div class="pr-head-top">
           <div class="pr-title-copy">
-            <span class="ui-eyebrow">Pull request #{pr.number}</span>
+            <span class="ui-eyebrow">{isGitLab(repo) ? "Merge request" : "Pull request"} {reviewNumber(repo, number)}</span>
             {#if editingTitle}
               <form class="pr-title-editor" onsubmit={(e) => { e.preventDefault(); saveTitle(); }}>
                 <input
@@ -3107,7 +3118,7 @@
               <div class="branch-context" aria-label="{pr.headRefName} merges into {pr.baseRefName}">
                 {#if pr.baseBranchPrNumber}
                   <a class="branch-name branch-target base-pr-link" href="#/pr/{repo}/{pr.baseBranchPrNumber}">
-                    {pr.baseRefName} (#{pr.baseBranchPrNumber})
+                    {pr.baseRefName} ({reviewNumber(repo, pr.baseBranchPrNumber)})
                   </a>
                 {:else}
                   <span class="branch-name branch-target">{pr.baseRefName}</span>
@@ -3325,7 +3336,7 @@
                   <a
                     class="ci-failure-row"
                     data-event="failing-check"
-                    href={`#/pr/${repo}/${number}/actions?sha=${pr.headRefOid}${check.jobId === null ? "" : `&job=${check.jobId}`}`}
+                    href={`#/pr/${repo}/${number}/actions?sha=${pr.checksHeadOid ?? pr.headRefOid}${check.jobId === null ? "" : `&job=${check.jobId}`}`}
                   >
                     <span class="ci-failure-check">
                       <strong title={check.name}>{check.name}</strong>
@@ -3396,7 +3407,7 @@
               {#if conflictFiles.length}
                 <ul class="conflict-file-list mono" aria-label="Conflicting files">
                   {#each conflictFiles as path (path)}
-                    {#if prefs.conflictEditorEnabled}
+                    {#if features.conflictEditor && prefs.conflictEditorEnabled}
                       <li><button type="button" class="conflict-file-open" data-event="open-conflict-file" title={`Resolve conflicts in ${path}`} onclick={() => (conflictEditorPath = path)}>{path}</button></li>
                     {:else}
                       <li title={path}>{path}</li>
@@ -3440,12 +3451,12 @@
           Agents {#if agent?.state === "running"}<span class="tab-count">1</span>{/if} {#if tab !== "agents"}<Kbd keys="⌘3" />{/if}
         </a>
         <a class="tab" class:active={tab === "actions"} data-event="actions-tab" href="#/pr/{repo}/{number}/actions" onclick={(event) => guardTabNavigation(event, "actions")}>
-          Actions {#if tab !== "actions"}<Kbd keys="⌘4" />{/if}
+          {features.checks} {#if tab !== "actions"}<Kbd keys="⌘4" />{/if}
         </a>
       </nav>
 
       {#if tab === "actions"}
-        <ActionsView {repo} {number} headSha={pr.headRefOid} selectedSha={actionSha} requestedJobId={actionJob} active bind:runUrl={actionsRunUrl} />
+        <ActionsView {repo} {number} headSha={pr.checksHeadOid ?? pr.headRefOid} selectedSha={actionSha} requestedJobId={actionJob} active bind:runUrl={actionsRunUrl} />
       {/if}
 
       {#if tab === "files"}
@@ -3514,7 +3525,7 @@
                 {pendingInline}
                 {pendingReview}
                 {pendingReviewMutations}
-                pendingReviewsEnabled={prefs.pendingReviewsEnabled}
+                pendingReviewsEnabled={pendingEnabled}
                 {pendingReviewStale}
                 {commentable}
                 onInlineComment={submitInlineComment}
@@ -3628,7 +3639,7 @@
             {/if}
             {#if resolveError}<p class="mut-error" role="alert">{resolveError}</p>{/if}
             {#if prefs.newestCommentsFirst}
-              {@render commentComposer(true)}
+              {#if !signedOut}{@render commentComposer(true)}{/if}
             {/if}
             {#each shownTimeline as event (event.id)}
               {#if event.kind === "commit"}
@@ -3726,14 +3737,16 @@
               {/if}
             {/each}
             {#if !prefs.newestCommentsFirst}
-              {@render commentComposer()}
+              {#if !signedOut}{@render commentComposer()}{/if}
             {/if}
           </section>
 
         </div>
 
         <aside class="right">
-          {#if liveState}
+          {#if signedOut}
+            <div class="side-block"><a href="#/settings">Connect GitLab</a> to see discussions and review this merge request.</div>
+          {:else if liveState}
             <div class="side-block">
               <h3 class="side-title">Actions</h3>
               <div class="actions">
@@ -3773,12 +3786,12 @@
                             {/if}
                           </button>
                         {/each}
-                        <div class="merge-menu-separator"></div>
+                        {#if features.nativeAutoMerge}<div class="merge-menu-separator"></div>{/if}
                         {#if githubAutoMergeMutation?.state === "pending"}
                           <button role="menuitem" disabled>
                             {githubAutoMergeEnabled ? "Disabling GitHub auto-merge…" : "Enabling GitHub auto-merge…"}
                           </button>
-                        {:else if githubAutoMergeMutation?.state !== "failed"}
+                        {:else if features.nativeAutoMerge && githubAutoMergeMutation?.state !== "failed"}
                           <button role="menuitem" onclick={() => submitGithubAutoMerge(!githubAutoMergeEnabled)}>
                             <span class="merge-menu-label">
                               <svg class="action-icon" viewBox="0 0 24 24" aria-hidden="true">
@@ -4085,21 +4098,21 @@
               {/if}
             </div>
           {/if}
-          {#if canReview || (prefs.pendingReviewsEnabled && hasPendingReviewWork)}
+          {#if canReview || (pendingEnabled && hasPendingReviewWork)}
             <div class="side-block">
               <h3 class="side-title">
-                {prefs.pendingReviewsEnabled && hasPendingReviewWork ? "Finish review" : "Review"}
-                {#if prefs.pendingReviewsEnabled && stagedReviewCommentCount}<span class="review-count">{stagedReviewCommentCount}</span>{/if}
+                {pendingEnabled && hasPendingReviewWork ? "Finish review" : "Review"}
+                {#if pendingEnabled && stagedReviewCommentCount}<span class="review-count">{stagedReviewCommentCount}</span>{/if}
               </h3>
               {#if pendingReviewActionError}
                 <div class="pending-review-notice error" role="alert">{pendingReviewActionError}</div>
               {/if}
-              {#if prefs.pendingReviewsEnabled && pendingReviewState === "error"}
+              {#if pendingEnabled && pendingReviewState === "error"}
                 <div class="pending-review-notice error">
                   <span>Couldn’t load your pending review. {pendingReviewError}</span>
                   <button class="link" onclick={() => loadPendingReview()}>Try again</button>
                 </div>
-              {:else if prefs.pendingReviewsEnabled && pendingReviewStale}
+              {:else if pendingEnabled && pendingReviewStale}
                 <div class="pending-review-notice stale" role="alert">
                   <strong>The PR changed since this review started.</strong>
                   <span>Draft {pendingReview.headSha.slice(0, 7)} · current {pr.headRefOid.slice(0, 7)}. Edit, remove, or discard comments; submission stays blocked so line coordinates are not moved.</span>
@@ -4122,9 +4135,9 @@
                   {/each}
                 </div>
                 <button class="link danger-link" onclick={requestDiscardPendingReview}>Discard review</button>
-              {:else if prefs.pendingReviewsEnabled && pendingReviewStarting}
+              {:else if pendingEnabled && pendingReviewStarting}
                 <div class="pending-review-notice"><span>Starting a GitHub pending review with the first staged comment…</span></div>
-              {:else if prefs.pendingReviewsEnabled && pendingReview}
+              {:else if pendingEnabled && pendingReview}
                 <div class="pending-review-notice">
                   <span>{stagedReviewCommentCount} staged comment{stagedReviewCommentCount === 1 ? "" : "s"} will be published together.</span>
                   <button class="link danger-link" onclick={requestDiscardPendingReview}>Discard review</button>
@@ -4184,8 +4197,8 @@
               <SplitButton
                 tone={selectedVerdict.tone}
                 open={reviewMenuOpen}
-                mainDisabled={verdictSubmitting || pendingReviewStale || pendingReviewMutationBusy || (prefs.pendingReviewsEnabled && pendingReviewState !== "ready")}
-                caretDisabled={verdictSubmitting || pendingReviewStale || pendingReviewMutationBusy || (prefs.pendingReviewsEnabled && pendingReviewState !== "ready")}
+                mainDisabled={verdictSubmitting || pendingReviewStale || pendingReviewMutationBusy || (pendingEnabled && pendingReviewState !== "ready")}
+                caretDisabled={verdictSubmitting || pendingReviewStale || pendingReviewMutationBusy || (pendingEnabled && pendingReviewState !== "ready")}
                 optionsLabel="Review options"
                 usageEvent="review"
                 onMain={submitVerdict}
@@ -4195,7 +4208,7 @@
                   <span>
                     {verdictSubmitting
                       ? "Submitting…"
-                      : prefs.pendingReviewsEnabled && pendingReview
+                      : pendingEnabled && pendingReview
                         ? `Submit ${selectedVerdict.label.toLowerCase()}`
                         : selectedVerdict.label}
                   </span>
@@ -4368,7 +4381,7 @@
         <div class="prompt-box" role="dialog" aria-modal="true" aria-label={`Agent prompt for pull request #${number}`} tabindex="-1" onclick={(e) => e.stopPropagation()} onkeydown={() => {}}>
           <div class="prompt-head">
             <span class="prompt-title">Agent prompt</span>
-            <span class="prompt-pr">#{number}</span>
+            <span class="prompt-pr">{reviewNumber(repo, number)}</span>
           </div>
           <textarea
             class="prompt-input"
@@ -4445,7 +4458,7 @@
       layout={prefs.diffLayout}
       onClose={closeFileHistory}
     />
-    {#if conflictEditorPath && prefs.conflictEditorEnabled}
+    {#if conflictEditorPath && features.conflictEditor && prefs.conflictEditorEnabled}
       <ConflictEditor
         {repo}
         {number}
@@ -4462,7 +4475,7 @@
           <header class="pr-head loading-head">
             <div class="pr-head-top">
               <div class="pr-title-copy">
-                <span class="ui-eyebrow">Pull request #{number}</span>
+                <span class="ui-eyebrow">{isGitLab(repo) ? "Merge request" : "Pull request"} {reviewNumber(repo, number)}</span>
                 <div class="pr-title-row"><h1>{loadingSummary.title}</h1></div>
                 <div class="sub loading-sub">
                   <span class="chip badge wait">{loadingSummary.isDraft ? "DRAFT" : loadingSummary.state}</span>
@@ -4486,7 +4499,7 @@
         {/if}
         <div class="loading-status" role="status" aria-live="polite">
           <span class="loading-spinner" aria-hidden="true"></span>
-          <span>Fetching live GitHub details…</span>
+          <span>Fetching live {features.service} details…</span>
         </div>
       </div>
     </div>
@@ -4503,7 +4516,7 @@
     style="left:{fileMenu.x}px;top:{fileMenu.y}px"
     oncontextmenu={(event) => event.preventDefault()}
   >
-    <button role="menuitem" disabled={!fileEditable || markedGenerated.includes(fileMenu.pattern)} onclick={() => markGenerated(fileMenu.pattern)}>{folder ? "Mark folder as generated" : "Mark as generated"}</button>
+    {#if features.markGenerated}<button role="menuitem" disabled={!fileEditable || markedGenerated.includes(fileMenu.pattern)} onclick={() => markGenerated(fileMenu.pattern)}>{folder ? "Mark folder as generated" : "Mark as generated"}</button>{/if}
     <button role="menuitem" disabled={hiddenHere.includes(fileMenu.pattern)} onclick={() => hideInCockpit(fileMenu.pattern)}>{folder ? "Hide folder in Cockpit" : "Hide in Cockpit"}</button>
   </div>
 {/if}

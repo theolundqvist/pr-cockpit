@@ -85,7 +85,7 @@ export function reportRepositoryUnavailable(repo: string): void {
     id: repositoryIssueId(repo),
     kind: "repository-access",
     title: "Repository access changed",
-    message: `GitHub no longer permits searches for ${repo}. Cached pull requests remain available until you reconnect or remove the repository.`,
+    message: `Cannot search ${repo}. Cached reviews remain available until you reconnect or remove the repository.`,
     repo,
   });
 }

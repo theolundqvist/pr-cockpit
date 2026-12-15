@@ -292,7 +292,7 @@ function linkifyRefs(doc) {
 }
 
 function currentRepo() {
-  const m = location.hash.match(/^#\/pr\/([^/]+)\/([^/]+)(?:\/|$)/);
+  const m = location.hash.match(/^#\/pr\/([^/]+)\/([A-Za-z0-9_./-]+?)\/\d+(?:[/?]|$)/);
   return m ? `${m[1]}/${m[2]}` : null;
 }
 

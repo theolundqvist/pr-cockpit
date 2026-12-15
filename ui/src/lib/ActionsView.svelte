@@ -1,5 +1,6 @@
 <script>
   import { untrack } from "svelte";
+  import { isGitLab } from "../../../shared/repository.ts";
   import ActionsGraph from "./ActionsGraph.svelte";
   import ActionLog from "./ActionLog.svelte";
   import ActionStatusIcon from "./ActionStatusIcon.svelte";
@@ -58,7 +59,7 @@
   let commitOptions = $derived.by(() => {
     const options = [...commits].reverse();
     if (!options.some((commit) => commit.sha === activeSha)) {
-      options.unshift({ sha: activeSha, headline: activeSha === headSha ? "Current head" : "Selected commit" });
+      options.unshift({ sha: activeSha, headline: activeSha === headSha ? (isGitLab(repo) ? "Pipeline commit" : "Current head") : "Selected commit" });
     }
     return options;
   });
@@ -239,7 +240,7 @@
     snapshot = null;
     graphSnapshot = null;
     selectedJobId = requestedJobId;
-    overviewMode = requestedJobId === null && startInOverview;
+    overviewMode = !isGitLab(repo) && requestedJobId === null && startInOverview;
     logs = {};
     logErrors = {};
     loading = true;
@@ -328,6 +329,7 @@
     const cacheKey = number === null ? null : prActionKey(repo, number, activeSha);
     let stopped = false;
     const controller = new AbortController();
+    if (isGitLab(repo)) return;
     const cached = cacheKey ? cachedPrActionData("graph", cacheKey) : null;
     if (cached) graphSnapshot = cached;
     const request = number === null
@@ -429,10 +431,12 @@
 {/snippet}
 
 <div class="actions-viewbar">
-  <div class="view-picker" aria-label="Actions view">
-    <button class:active={overviewMode} onclick={() => overviewMode = true}>Overview</button>
-    <button class:active={!overviewMode} disabled={!selectedJob} onclick={() => overviewMode = false}>Job log</button>
-  </div>
+  {#if !isGitLab(repo)}
+    <div class="view-picker" aria-label="Actions view">
+      <button class:active={overviewMode} onclick={() => overviewMode = true}>Overview</button>
+      <button class:active={!overviewMode} disabled={!selectedJob} onclick={() => overviewMode = false}>Job log</button>
+    </div>
+  {/if}
   <div class="actions-view-controls">
     {#if number !== null}
       <label class="commit-picker">
@@ -490,7 +494,7 @@
           <button class="link" onclick={() => refreshNonce++}>Retry</button>
         </div>
       {:else if groups.length === 0}
-        <div class="empty">No workflow runs for this head</div>
+        <div class="empty">{isGitLab(repo) ? "No pipelines for this commit" : "No workflow runs for this head"}</div>
       {:else}
         {#each groups as group (`${group.run.id}:${group.run.attempt}`)}
           <section class="workflow-group">
@@ -563,7 +567,7 @@
             </ol>
             <div class="log-footer step-footer">The full log appears when this job completes.</div>
           {:else}
-            <div class="empty log-empty">Waiting for a runner. The log will appear when this job completes.</div>
+            <div class="empty log-empty">{selectedJob.status === "in_progress" ? "Job running." : "Waiting for a runner."} The log will appear when this job completes.</div>
           {/if}
         {:else if logLoadingId === selectedJob.id && !selectedLog}
           <div class="empty log-empty">Loading log…</div>
@@ -573,7 +577,7 @@
             <button class="link" onclick={retryLog}>Retry</button>
           </div>
         {:else if selectedLog?.state === "not-produced"}
-          <div class="empty log-empty">GitHub skipped this job, so it produced no log.</div>
+          <div class="empty log-empty">This job was skipped, so it produced no log.</div>
         {:else if selectedLog?.body}
           <ActionLog body={selectedLog.body} jobConclusion={selectedJob.conclusion} failedStep={selectedJob.failedStep} {statusIcon} />
         {:else}

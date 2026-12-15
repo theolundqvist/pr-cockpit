@@ -1,4 +1,5 @@
 <script>
+  import { validRepo } from "../../shared/repository.ts";
   import HistoryGesture from "./lib/HistoryGesture.svelte";
   import SetAsideTray from "./lib/SetAsideTray.svelte";
   import Inbox from "./lib/Inbox.svelte";
@@ -45,8 +46,8 @@
   const isShell = navigator.userAgent.includes("Electron");
 
   function parseRoute(hash) {
-    const match = hash.match(/^#\/pr\/([^/]+)\/([^/]+)\/(\d+)(?:\/(files|agents)|\/(actions)(?:\?([^#]+))?|\/history\/([^/?]+)(?:\?symbol=([^&]+))?)?(?:\?comment=([^&#]+))?$/i);
-    if (match) {
+    const match = hash.match(/^#\/pr\/([^/]+)\/([A-Za-z0-9_./-]+?)\/([1-9]\d*)(?:\/(files|agents)|\/(actions)(?:\?([^#]+))?|\/history\/([^/?]+)(?:\?symbol=([^&]+))?)?(?:\?comment=([^&#]+))?$/i);
+    if (match && validRepo(`${match[1]}/${match[2]}`)) {
       let historyPath = null;
       let historySymbol = null;
       const actionParams = new URLSearchParams(match[6] ?? "");
@@ -73,8 +74,8 @@
         commentTarget: parseCommentTarget(match[9]),
       };
     }
-    const actionsRunMatch = hash.match(/^#\/actions\/run\/([^/]+)\/([^/]+)\/(\d+)$/);
-    if (actionsRunMatch) {
+    const actionsRunMatch = hash.match(/^#\/actions\/run\/([^/]+)\/([A-Za-z0-9_./-]+?)\/([1-9]\d*)$/);
+    if (actionsRunMatch && validRepo(`${actionsRunMatch[1]}/${actionsRunMatch[2]}`)) {
       return {
         name: "actionsRun",
         repo: `${actionsRunMatch[1]}/${actionsRunMatch[2]}`,

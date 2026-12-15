@@ -1,5 +1,5 @@
 import { withGithubUsageSource, type GithubUsageSource } from "./githubUsage.ts";
-import type { PrDetailScope } from "./github.ts";
+import type { PrDetailScope } from "./review.ts";
 
 import { prKeyOf } from "./prKey.ts";
 

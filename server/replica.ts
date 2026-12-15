@@ -1,3 +1,4 @@
+import { reviewRoute } from "./reviewRoutes.ts";
 import type { Subprocess } from "bun";
 import { reconnectRendererEventClients } from "./cockpitServer.ts";
 import { getPr, getSetting, listFailedMergeKeys, listPrs, readInboxReplica, replaceInboxReplica, setSetting, type InboxReplica, type PrRow } from "./db.ts";
@@ -13,10 +14,7 @@ const TUNNEL_PORT = Number(Bun.env.COCKPIT_REPLICA_LOCAL_PORT ?? 48203);
 const SYNC_INTERVAL_MS = 5_000;
 // A healthy sync ends within the tunnel wait plus the inbox fetch deadline; no success for longer means the loop stalled.
 const SYNC_STALL_MS = 120_000;
-const PENDING_REVIEW_PATH_RE = /^\/api\/pr\/[^/]+\/[^/]+\/[1-9][0-9]*\/pending-review$/;
-const PR_DETAIL_PATH_RE = /^\/api\/pr\/[^/]+\/[^/]+\/[1-9][0-9]*$/;
 // Rows render media from the replicated PR table, so their viewer reads the same copy.
-const PR_MEDIA_PATH_RE = /^\/api\/pr\/[^/]+\/[^/]+\/[1-9][0-9]*\/media$/;
 const PENDING_MUTATION_KINDS: Record<string, true> = {
   "pending-inline-comment": true,
   "edit-pending-comment": true,
@@ -430,7 +428,7 @@ export function isLocalReplicaRequest(request: Request, url: URL): boolean {
   if (url.pathname === "/api/inbox" && request.headers.get("x-pr-cockpit-cli") === "1") return false;
   // Embedded rows can include untracked details, which only the source retains.
   if (url.pathname === "/api/pr-details" && url.searchParams.get("rows") === "1") return false;
-  if (LOCAL_API_PATHS.has(url.pathname) || PR_MEDIA_PATH_RE.test(url.pathname)) return true;
+  if (LOCAL_API_PATHS.has(url.pathname) || reviewRoute(url.pathname)?.resource === "media") return true;
   if (url.pathname === "/api/pr-index" && !url.searchParams.has("keys")) return true;
   if (url.pathname.startsWith("/api/tmux/")) return true;
   if (url.pathname === "/api/switch-branch") return true;
@@ -440,7 +438,7 @@ export function isLocalReplicaRequest(request: Request, url: URL): boolean {
 export async function proxyReplicaRequest(request: Request, url: URL): Promise<Response | null> {
   if (!replicaEnabled() || !url.pathname.startsWith("/api/") || isLocalReplicaRequest(request, url)) return null;
   const pendingEnabled = pendingReviewsEnabled();
-  if (PENDING_REVIEW_PATH_RE.test(url.pathname) && !pendingEnabled) return Response.json({ review: null });
+  if (reviewRoute(url.pathname)?.resource === "pending-review" && !pendingEnabled) return Response.json({ review: null });
   if (request.method === "POST" && url.pathname === "/api/mutations" && !pendingEnabled) {
     const body: unknown = await request.clone().json().catch(() => null);
     const payload = body && typeof body === "object" && "payload" in body ? body.payload : null;
@@ -464,7 +462,7 @@ export async function proxyReplicaRequest(request: Request, url: URL): Promise<R
       redirect: "manual",
       signal: AbortSignal.timeout(60_000),
     });
-    if (upstream.ok && request.method === "GET" && PR_DETAIL_PATH_RE.test(url.pathname)) {
+    if (upstream.ok && request.method === "GET" && reviewRoute(url.pathname)?.resource === "") {
       upstream.clone().json().then(prefetchDetailImages)
         .catch((error) => console.error(`replica image prefetch failed for ${url.pathname}:`, error));
     }

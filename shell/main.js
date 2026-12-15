@@ -66,7 +66,7 @@ const editorPreparations = new Map();
 const editorCheckoutPaths = new Map();
 
 function validPrIdentity(repo, number) {
-  return typeof repo === "string" && /^[\w.-]+\/[\w.-]+$/.test(repo) && Number.isInteger(number) && number > 0;
+  return typeof repo === "string" && /^[\w.-]+(?:\/[\w.-]+)+$/.test(repo) && !repo.split("/").some((part) => part === "." || part === "..") && Number.isInteger(number) && number > 0;
 }
 
 function validEditorHead(headSha) {
@@ -1029,7 +1029,7 @@ if (!app.requestSingleInstanceLock()) {
       openEvent: "cockpit:open-palette",
       closeHash: "#/palette/close",
       onNavigate(hash) {
-        const go = hash.match(/^#\/palette\/(go|window|github)\/([^/]+\/[^/]+)\/(\d+)$/);
+        const go = hash.match(/^#\/palette\/(go|window|github)\/([\w.-]+(?:\/[\w.-]+)+)\/(\d+)$/);
         const route = hash.match(/^#\/palette\/route\/(inbox|actions|settings)$/);
         if (route) {
           const destinations = { inbox: "#/", actions: "#/actions", settings: "#/settings" };
@@ -1039,7 +1039,7 @@ if (!app.requestSingleInstanceLock()) {
         }
         if (!go) return false;
         const [, verb, repo, number] = go;
-        if (verb === "github") shell.openExternal(externalGithubUrl(`https://github.com/${repo}/pull/${number}`));
+        if (verb === "github") shell.openExternal(repo.split("/").length > 2 ? `https://${repo}/-/merge_requests/${number}` : externalGithubUrl(`https://github.com/${repo}/pull/${number}`));
         else if (verb === "window") openExtraWindow(`#/pr/${repo}/${number}`);
         else {
           win.webContents.executeJavaScript(`location.hash = ${JSON.stringify(`#/pr/${repo}/${number}`)}`);

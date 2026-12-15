@@ -8,6 +8,16 @@ You need Git 2.38+ on macOS or Linux. Linux also needs systemd and the [desktop 
 
 Connect your GitHub CLI (`gh`) account and choose `owner/repo`. **Open** follows PRs involving you. Press `Tab` for **All PRs** or **Recently merged**. You can start reviewing while you wait for an organization owner to approve live updates.
 
+## GitLab
+
+Open **GitLab projects** during setup or in **Settings → General**. Enter a project URL to browse public MRs in **All PRs**, or connect a [personal access token](https://gitlab.com/-/user_settings/personal_access_tokens) and choose a recent project. Use `read_api` to read private projects and discussions, or `api` to write. A GitHub login is not required. **Open** follows MRs you authored, are assigned to or were asked to review. GitLab updates by polling, not the GitHub relay.
+
+Use the full host and namespace, for example `pr-cockpit 'gitlab.com/group/subgroup/project!42'`, or paste a merge request URL in search. The number is the project's MR number, not a global ID. GitHub repositories still use `owner/repo#42`. Both can share one inbox.
+
+Review diffs, history, approvals, discussions and pipelines. Comment on a single changed line, reply, resolve, approve, change labels, reviewers or assignees, edit same-project files, retry failed jobs or merge. Approvals and merges use the reviewed commit. Post a comment separately from an approval. GitLab controls the merge strategy. Use GitLab for fork edits and conflict resolution. GitHub pending reviews, request-changes verdicts, auto-merge and generated-file rules are unavailable on GitLab.
+
+Cockpit stores the token in a private file (mode `0600`) in the server data directory, not in synced settings. Disconnect removes that file, not already cached reviews. For a managed account set `COCKPIT_GITLAB_TOKEN` on the server. One GitLab host is active at a time: set `COCKPIT_GITLAB_HOST` to an HTTPS hostname such as `gitlab.example.org` before starting the server for a self-managed instance. Use a separate data directory for a different user.
+
 ## Shortcuts
 
 | In the queue | Action |

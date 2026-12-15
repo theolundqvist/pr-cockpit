@@ -1,8 +1,10 @@
+import { isGitLab, repositoryUrl, reviewNumber } from "../shared/repository.ts";
 import { appendFileSync, closeSync, existsSync, mkdirSync, openSync, readdirSync, rmSync } from "node:fs";
 import { db, getCachedPrDetail, getPr, lastWebhookAtForPr, type PrRow } from "./db.ts";
 import { unsatisfiedRequiredChecks } from "./checkState.ts";
 import { refreshCachedPrDetail } from "./cachedPrDetail.ts";
-import { GithubRequestError, type PrDetail } from "./github.ts";
+import type { PrDetail } from "./review.ts";
+import { GithubRequestError } from "./github.ts";
 import type { PrAgentSummary } from "./http.ts";
 import type { GithubUsageSource } from "./githubUsage.ts";
 import { agentEnabled, agentModel, agentPromptTemplate, agentSettings, CUSTOM_AGENT_ID_PREFIX, forceMergeEnabled, type AgentSetting } from "./settings.ts";
@@ -192,14 +194,15 @@ const TERMINAL_STATUSES = ["merged", "waiting-review", "gave-up"];
 
 // Clone through Git; gh only supplies local credentials, so checkout needs no GitHub API quota.
 function cockpitCommands(repo: string, number: number, headRef: string, headRepo: string | null): string {
-  const ref = `${repo}#${number}`;
-  const clone = (branch: string) => `git clone -c credential.helper= -c 'credential.helper=!gh auth git-credential' --filter=blob:none ${branch}https://github.com/${repo}.git .`;
+  const ref = `${repo}${reviewNumber(repo, number)}`;
+  const auth = isGitLab(repo) ? "" : "-c credential.helper= -c 'credential.helper=!gh auth git-credential' ";
+  const clone = (branch: string) => `git clone ${auth}--filter=blob:none ${branch}${repositoryUrl(repo)}.git .`;
   const code = headRepo === repo
     ? `run \`${clone(`--branch ${headRef} `)}\`. Push only with \`git push origin HEAD:${headRef}\`.`
     : headRepo
-      ? `run \`${clone("")} && git remote add head https://github.com/${headRepo}.git && git fetch head ${headRef} && git checkout -b cockpit-pr-${number} head/${headRef}\`. The branch lives in the fork ${headRepo}: push only with \`git push head HEAD:${headRef}\`; if the fork rejects it, explain on the PR instead of pushing anywhere else.`
-      : `run \`${clone("")} && git fetch origin pull/${number}/head && git checkout --detach FETCH_HEAD\`. Cockpit doesn't know which repository holds this branch, so never push.`;
-  return `COCKPIT COMMANDS - the only way to read or change this PR; never gh commands or GitHub APIs:
+      ? `run \`${clone("")} && git remote add head ${repositoryUrl(headRepo)}.git && git fetch head ${headRef} && git checkout -b cockpit-pr-${number} head/${headRef}\`. The branch lives in the fork ${headRepo}: push only with \`git push head HEAD:${headRef}\`; if the fork rejects it, explain on the PR instead of pushing anywhere else.`
+      : `run \`${clone("")} && git fetch origin ${isGitLab(repo) ? "refs/merge-requests" : "pull"}/${number}/head && git checkout --detach FETCH_HEAD\`. Cockpit doesn't know which repository holds this branch, so never push.`;
+  return `COCKPIT COMMANDS - the only way to read or change this PR; never gh commands or ${isGitLab(repo) ? "GitLab" : "GitHub"} APIs:
 - Read: \`pr-cockpit ${ref}\` (state, checks, open threads), with \`--jobs\` (queued and running Actions), \`--logs [CHECK]\` (cached failing logs), \`--diff\`, or \`--file PATH\`.
 - Wait: \`pr-cockpit listen ${ref}\` blocks until cached state changes after it starts; \`--ci-only\`, \`--comments-only\`, or \`--conflicts-only\` narrow it, \`--run RUN_ID\` waits for one run. Use it only when you are genuinely waiting, never right after your own change. Never sleep, poll, use a harness pause, or wait any other way.
 - Change: \`pr-cockpit update-branch ${ref}\`, \`pr-cockpit comment ${ref} --body-file ./comment.md\`, \`pr-cockpit reply ${ref} HANDLE --body-file ./reply.md\`, \`pr-cockpit resolve ${ref} HANDLE\`. Write body files in this directory, never /tmp or anywhere else, and delete each right after posting so it is never committed and never blocks the clone.
@@ -267,7 +270,7 @@ function nextBlocker(summary: PrAgentSummary, strictChecks: boolean): string {
 // cache-only: a missing head repository means the push target is unknown, not permission to guess it or
 // spend GitHub quota before starting the agent. The freshness line keeps stale clean state from reading as mergeable.
 async function cockpitBrief(repo: string, number: number, headRef: string, strictChecks = true): Promise<string> {
-  const ref = `${repo}#${number}`;
+  const ref = `${repo}${reviewNumber(repo, number)}`;
   const newest = () => {
     const tracked = getPr(repo, number);
     const cached = getCachedPrDetail(repo, number);
@@ -525,6 +528,7 @@ async function superviseFixer(
 }
 
 export async function launchFixerAgent(repo: string, number: number): Promise<void> {
+  if (isGitLab(repo)) throw new Error("Auto-merge is unavailable for GitLab merge requests.");
   if (!agentEnabled("fixer")) return;
   const key = prKeyOf(repo, number);
   const existing = getAgentStmt.get(repo, number);

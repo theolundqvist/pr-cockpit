@@ -674,8 +674,17 @@ export async function triggerUpdate() {
   if (!res.ok) throw new Error(body?.error || `update ${res.status}`);
 }
 
-export async function fetchOnboardingRepos() {
-  const res = await fetch("/api/onboarding/repos");
+export async function gitlabAccount(token) {
+  const res = await fetch("/api/gitlab/account", token === undefined ? {} : token === null
+    ? { method: "DELETE" }
+    : { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ token }) });
+  const result = await res.json();
+  if (!res.ok) throw new Error(result.error);
+  return result;
+}
+
+export async function fetchOnboardingRepos(provider = "github") {
+  const res = await fetch(provider === "gitlab" ? "/api/onboarding/repos?provider=gitlab" : "/api/onboarding/repos");
   const body = await res.json().catch(() => null);
   if (!res.ok) throw new Error(body?.error || `onboarding repos ${res.status}`);
   return body;

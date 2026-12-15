@@ -1,3 +1,4 @@
+import { isGitLab } from "../shared/repository.ts";
 import { Database, type SQLQueryBindings } from "bun:sqlite";
 import { mkdirSync } from "node:fs";
 import { hostname } from "node:os";
@@ -9,7 +10,7 @@ import {
   type GithubGraphqlUsageEvent,
   type GithubRestUsageEvent,
 } from "./githubUsage.ts";
-import type { PrIndexEntry } from "./github.ts";
+import type { PrIndexEntry } from "./review.ts";
 import { SCHEMA_EPOCH } from "./schemaEpoch.ts";
 import { prKey } from "./prKey.ts";
 import { extractGithubMedia } from "./githubMedia.ts";
@@ -1212,8 +1213,12 @@ export function upsertWorkflowRun(run: WorkflowRunInput): boolean {
   if (current) {
     const incomingRank = runStateRank(run.status);
     const currentRank = runStateRank(current.status);
-    if (incomingRank < currentRank) return false;
+    const newer = Date.parse(run.event_at) > Date.parse(current.event_at);
+    if (incomingRank < currentRank && !(isGitLab(run.repo) && newer)) return false;
     if (incomingRank === currentRank && Date.parse(run.event_at) < Date.parse(current.event_at)) return false;
+    if (newer && isGitLab(run.repo)) {
+      db.prepare("UPDATE workflow_runs SET jobs_fetched_at = NULL, reconciled_at = NULL WHERE repo = ? AND run_id = ?").run(run.repo, run.run_id);
+    }
   }
   upsertWorkflowRunStmt.run(
     run.repo, run.run_id, run.run_attempt, run.pr_number, run.head_sha, run.head_branch,
@@ -1366,7 +1371,10 @@ export function saveRunJobLogError(repo: string, jobId: number, runAttempt: numb
   saveRunJobLogErrorStmt.run(error, repo, jobId, runAttempt);
 }
 
-export function markWorkflowRunJobsFetched(repo: string, runId: number, runAttempt: number): void {
+export function markWorkflowRunJobsFetched(repo: string, runId: number, runAttempt: number, currentJobs?: number[]): void {
+  // GitLab retries replace jobs in the same pipeline. Only prune after every page has arrived.
+  if (currentJobs) db.prepare("DELETE FROM run_jobs WHERE repo = ? AND run_id = ? AND run_attempt = ? AND job_id NOT IN (SELECT value FROM json_each(?))")
+    .run(repo, runId, runAttempt, JSON.stringify(currentJobs));
   db.prepare("UPDATE workflow_runs SET jobs_fetched_at = datetime('now') WHERE repo = ? AND run_id = ? AND run_attempt = ?")
     .run(repo, runId, runAttempt);
 }

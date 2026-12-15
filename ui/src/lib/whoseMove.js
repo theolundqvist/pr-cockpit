@@ -3,7 +3,7 @@ const CI_FAIL = new Set(["FAILURE", "ERROR"]);
 export function classify(pr, viewerLogin) {
   if (pr.state === "MERGED") return { group: "waiting", tone: "merged", label: "merged" };
   if (pr.state === "CLOSED") return { group: "waiting", tone: "closed", label: "closed" };
-  const base = baseClassify(pr, viewerLogin);
+  const base = baseClassify(pr, pr.viewerLogin ?? viewerLogin);
   if (pr.fixerAgentExitReason === "green") return { group: base.group, tone: "ready", label: "auto-fix green" };
   if (pr.autoMergeEnabled) {
     if (pr.fixerAgentState === "died") return { group: base.group, tone: "fail", label: "agent died" };

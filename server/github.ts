@@ -1,6 +1,34 @@
 import { GithubAppError, githubAppAuthentication, githubAppConfigPath, invalidateGithubAppToken, observedGithubAppId, type GithubAppAuthentication } from "./githubApp.ts";
 import { validateCodeScanningDismissal } from "../shared/codeScanning.js";
 import type { MergeMethod } from "./mergeMethod.ts";
+import { StalePrHeadError } from "./review.ts";
+import type {
+  Author,
+  MergedPrAnalyticsPullRequest,
+  MergedPrAnalytics,
+  SearchHit,
+  KnownSearchHit,
+  RepositoryOpenPr,
+  PaletteHit,
+  PrIndexEntry,
+  ViewerRepo,
+  AssignableUser,
+  RepoLabel,
+  Reaction,
+  PrState,
+  PrDetailShape,
+  PrDetail,
+  PrDetailScope,
+  PrCommentSince,
+  RunJobStep,
+  RunJob,
+  ActionWorkflow,
+  WorkflowRun,
+  FileHistoryCommit,
+  FileHistoryDiff,
+  FileContents,
+  PrFileEdit,
+} from "./review.ts";
 import type { ResolvedMerge } from "./mirror.ts";
 import { mockGithub, MOCK_FIXTURE_CLOCK } from "./mockGithub.ts";
 import {
@@ -812,14 +840,6 @@ async function githubResponseError(label: string, response: Response): Promise<G
   return error;
 }
 
-export class StalePrHeadError extends Error {
-  constructor(message = "PR head changed; reload before committing") {
-    super(message);
-    this.name = "StalePrHeadError";
-  }
-}
-
-
 export async function githubAuthStatus(scopes: readonly string[] = ["repo", "workflow"]): Promise<GithubAuthStatus> {
   if (!mockGithub) return liveGithubAuthStatus(scopes);
   return {
@@ -1175,21 +1195,6 @@ async function fetchRestPullWithRollup(repo: string, number: number): Promise<{ 
 
 export const MAX_MERGED_PR_ANALYTICS_DAYS = 180;
 
-export interface MergedPrAnalyticsPullRequest {
-  number: number;
-  title: string;
-  url: string;
-  author: string;
-  mergedAt: string;
-}
-
-export interface MergedPrAnalytics {
-  repo: string;
-  base: string;
-  asOf: string;
-  pullRequests: MergedPrAnalyticsPullRequest[];
-}
-
 
 const MERGED_PRS_QUERY = `
 query($owner: String!, $name: String!, $base: String!, $cursor: String) {
@@ -1528,15 +1533,6 @@ async function fetchRateLimit(authentication: Authentication): Promise<GithubQuo
   return quota;
 }
 
-export interface SearchHit {
-  repo: string;
-  number: number;
-  title: string;
-  updatedAt: string;
-  headRefOid: string;
-  ciState: string;
-}
-
 // The poll compares ciState with the rollup state stored from the PR detail. GitHub computes
 // that state differently when the rollup's contexts are not selected: with cancelled and
 // queued runs it answers PENDING where the detail query sees FAILURE, and the mismatch
@@ -1618,8 +1614,6 @@ async function searchOpenPrsGraphql(searchQuery: string, scope: string): Promise
 }
 
 // Head and CI for a PR whose update time is unchanged, when something other than the poll keeps them current.
-export type KnownSearchHit = (repo: string, number: number, updatedAt: string) => Pick<SearchHit, "headRefOid" | "ciState"> | null;
-
 // REST search finds the PRs; each one's head and CI come from its own conditional reads, which
 // cost quota whenever CI moved, so a PR the caller already knows skips them.
 async function searchOpenPrsRest(searchQuery: string, scope: string, known: KnownSearchHit): Promise<SearchHit[]> {
@@ -1696,17 +1690,6 @@ export async function searchOpenPrs(repos: string[], known: KnownSearchHit = () 
     );
   }));
   return hits.flat();
-}
-
-export interface RepositoryOpenPr {
-  repo: string;
-  number: number;
-  title: string;
-  author: string;
-  state: "OPEN";
-  isDraft: boolean;
-  updatedAt: string;
-  createdAt: string | null;
 }
 
 const REPOSITORY_OPEN_PRS_QUERY = `
@@ -1793,13 +1776,6 @@ async function fetchRepositoryOpenPrsGraphql(repo: string, owner: string, name: 
     seenCursors.add(pageInfo.endCursor);
     cursor = pageInfo.endCursor;
   }
-}
-
-export interface PaletteHit {
-  repo: string;
-  number: number;
-  title: string;
-  state: string;
 }
 
 
@@ -2050,21 +2026,6 @@ export async function lookupPr(repo: string, number: number): Promise<PaletteHit
   }
 }
 
-export interface PrIndexEntry {
-  repo: string;
-  number: number;
-  title: string;
-  state: string;
-  isDraft: boolean;
-  author: string;
-  updatedAt: string;
-  // GitHub's creation time; absent from producers that never read it, so the index keeps what it has.
-  createdAt?: string | null;
-  mergedAt?: string | null;
-  closedAt?: string | null;
-  involvesMe?: boolean;
-}
-
 
 export async function searchRecentPrs(repo: string): Promise<PrIndexEntry[]> {
   if (mockGithub) return mockGithub.searchRecentPrs(repo);
@@ -2163,12 +2124,6 @@ export async function searchClosedPrs(repos: string[], updatedSince: string | nu
     }
   }
   return { items, failures };
-}
-
-export interface ViewerRepo {
-  nameWithOwner: string;
-  pushedAt: string | null;
-  isPrivate: boolean;
 }
 
 
@@ -2332,12 +2287,6 @@ query {
 
 
 
-export interface AssignableUser {
-  id: string;
-  login: string;
-  avatarUrl: string;
-}
-
 
 export async function fetchAssignableUsers(repo: string): Promise<AssignableUser[]> {
   if (mockGithub) return mockGithub.assignableUsers(repo);
@@ -2357,8 +2306,6 @@ export async function addAssignees(repo: string, number: number, logins: string[
   if (mockGithub) return;
   await restRequest("POST", `/repos/${repo}/issues/${number}/assignees`, { assignees: logins }, repo);
 }
-
-export type RepoLabel = { name: string; color: string };
 
 const REPOSITORY_LABELS_QUERY = `
 query($owner: String!, $name: String!, $cursor: String) {
@@ -2594,24 +2541,11 @@ interface RawReactionGroup {
   reactors: { totalCount: number };
 }
 
-export interface Reaction {
-  content: string;
-  count: number;
-  viewerReacted: boolean;
-}
-
 function mapReactions(groups: RawReactionGroup[]): Reaction[] {
   return groups
     .filter((g) => g.reactors.totalCount > 0)
     .map((g) => ({ content: g.content, count: g.reactors.totalCount, viewerReacted: g.viewerHasReacted }));
 }
-
-type Author = { __typename?: string; login: string; avatarUrl: string };
-// databaseId is the number in GitHub's #pullrequestreview-<id> and #issuecomment-<id> permalinks; details
-// cached before it was read lack it.
-type ReviewNode = { id: string; databaseId?: number | null; author: Author | null; state: string; body: string; submittedAt: string };
-type CommentNode = { id: string; databaseId?: number | null; author: Author | null; body: string; createdAt: string };
-type ThreadCommentNode = { id: string; databaseId: number | null; diffHunk: string; author: Author | null; body: string; createdAt: string; pullRequestReview?: { state: string } | null };
 
 export function reviewHunkTail(hunk: string): string {
   return hunk
@@ -2631,118 +2565,6 @@ export function compactReviewHunks<T extends {
   }
   return detail;
 }
-
-export type PrState = "OPEN" | "CLOSED" | "MERGED";
-
-type PrDetailShape<Rx> = {
-  id: string;
-  title: string;
-  number: number;
-  state: PrState;
-  mergedAt: string | null;
-  // absent in snapshots cached before it was fetched; null until merged
-  mergeCommit?: { oid: string } | null;
-  // absent in snapshots cached before it was fetched; null until merged
-  mergedBy?: { __typename?: string; login: string } | null;
-  // Who last added the merge queue's `order` label; read only for bot merges while merge attribution is on.
-  orderedBy?: { login: string } | null;
-  // Latest cached `order` label addition, not a Kitchen stage transition.
-  kitchenEnteredAt?: string | null;
-  closedAt: string | null;
-  isDraft: boolean;
-  author: Author | null;
-  baseRefName: string;
-  baseRefOid: string;
-  headRefName: string;
-  // absent in snapshots cached before it was fetched; null when the head repository was deleted
-  headRepository?: { nameWithOwner: string } | null;
-  headRefOid: string;
-  body: string;
-  // absent from REST fallbacks and snapshots cached before it was fetched; null while the body was never edited
-  lastEditedAt?: string | null;
-  additions: number;
-  deletions: number;
-  changedFiles: number;
-  files: { totalCount: number; nodes: Array<{ path: string; additions: number; deletions: number }> };
-  mergeable: string;
-  mergeStateStatus: string;
-  viewerCanMergeAsAdmin: boolean;
-  autoMergeRequest: { mergeMethod: string; enabledBy: { login: string } | null } | null;
-  reviewDecision: string | null;
-  createdAt?: string;
-  updatedAt: string;
-  url: string;
-  commitCount: { totalCount: number };
-  lastCommit: {
-    nodes: Array<{
-      commit: {
-        statusCheckRollup: {
-          state: string;
-          contexts: {
-            pageInfo?: { hasNextPage: boolean; endCursor: string | null };
-            nodes: Array<
-              | {
-                  __typename: "CheckRun";
-                  databaseId?: number | null;
-                  name: string;
-                  status: string;
-                  conclusion: string | null;
-                  title?: string | null;
-                  detailsUrl: string | null;
-                  startedAt: string | null;
-                  completedAt: string | null;
-                  isRequired: boolean;
-                  checkSuite: { app?: { databaseId: number | null } | null; workflowRun: { databaseId: number | null; workflow: { databaseId?: number | null; name: string } } | null } | null;
-                }
-              | {
-                  __typename: "StatusContext";
-                  context: string;
-                  state: string;
-                  targetUrl: string | null;
-                  createdAt: string;
-                  isRequired: boolean;
-                }
-            >;
-          };
-        } | null;
-      };
-    }>;
-  };
-  commitList: {
-    nodes: Array<{
-      commit: {
-        oid: string;
-        abbreviatedOid: string;
-        messageHeadline: string;
-        committedDate: string;
-        additions?: number;
-        deletions?: number;
-        statusCheckRollup?: { state: string } | null;
-        author: { name: string | null; user: { login: string; avatarUrl: string } | null } | null;
-        parents: { nodes: Array<{ oid: string }> };
-      };
-    }>;
-  };
-  labels: { nodes: Array<{ name: string; color?: string }> };
-  assignees: { nodes: Array<{ login: string }> };
-  reviewRequests: {
-    nodes: Array<{ requestedReviewer: { __typename: string; login?: string; avatarUrl?: string; name?: string } | null }>;
-  };
-  reviews: { pageInfo?: { hasNextPage: boolean; endCursor: string | null }; nodes: Array<ReviewNode & Rx> };
-  comments: { pageInfo?: { hasNextPage: boolean; endCursor: string | null }; nodes: Array<CommentNode & Rx> };
-  reviewThreads: {
-    pageInfo?: { hasNextPage: boolean; endCursor: string | null };
-    nodes: Array<{
-      id: string;
-      isResolved: boolean;
-      isOutdated: boolean;
-      path: string;
-      line: number | null;
-      diffSide: string;
-      comments: { pageInfo?: { hasNextPage: boolean; endCursor: string | null }; nodes: Array<ThreadCommentNode & Rx> };
-    }>;
-  };
-} & Rx;
 
 export type RawPrDetail = PrDetailShape<{ reactionGroups: RawReactionGroup[] }>;
 
@@ -3013,13 +2835,6 @@ async function withLabelHistory(base: PrDetailBase, repo: string, number: number
     return { ...base, kitchenEnteredAt: null };
   }
 }
-
-export type PrDetail = PrDetailShape<{ reactions: Reaction[] }> & {
-  viewerLogin: string;
-  viewerIsAuthor: boolean;
-  viewerReviewRequested: boolean;
-  viewerReviewState: string | null;
-};
 
 type RawCheckConnection = NonNullable<RawPrDetail["lastCommit"]["nodes"][number]["commit"]["statusCheckRollup"]>["contexts"];
 type RawThreadConnection = RawPrDetail["reviewThreads"];
@@ -3695,8 +3510,6 @@ async function fetchRestPrChecks(repo: string, current: PrDetail): Promise<PrDet
   };
 }
 
-export type PrDetailScope = "all" | "checks" | "review";
-
 export async function fetchPrDetailPart(
   repo: string,
   number: number,
@@ -3760,17 +3573,6 @@ async function fetchPrDetailPartGraphql(
     viewerLogin,
     ...normalizeReviewDetail(review, viewerLogin, review.author, current.reviewRequests),
   };
-}
-
-export interface PrCommentSince {
-  kind: "comment" | "review" | "review comment" | "thread";
-  author: string;
-  body: string;
-  createdAt: string;
-  path: string | null;
-  line: number | null;
-  state: string | null;
-  url: string | null;
 }
 
 async function fetchRestPages<T>(initialUrl: string, label = "GitHub comments request failed", repo?: string): Promise<T[]> {
@@ -3927,41 +3729,6 @@ export async function fetchDiff(repo: string, number: number, base?: string, hea
   }, { accept: "application/vnd.github.v3.diff" });
 }
 
-export interface RunJobStep {
-  name: string;
-  number: number;
-  status: string;
-  conclusion: string | null;
-  started_at: string | null;
-  completed_at: string | null;
-}
-
-export interface RunJob {
-  id: number;
-  run_id: number;
-  run_attempt: number;
-  head_sha: string;
-  head_branch?: string;
-  workflow_name?: string;
-  name: string;
-  status: string;
-  conclusion: string | null;
-  started_at: string | null;
-  completed_at: string | null;
-  html_url: string | null;
-  runner_name?: string | null;
-  runner_group_name?: string | null;
-  labels?: string[];
-  steps: RunJobStep[];
-}
-
-export interface ActionWorkflow {
-  id: number;
-  name: string;
-  path: string;
-  state: string;
-}
-
 export async function fetchActionWorkflows(repo: string): Promise<ActionWorkflow[]> {
   if (mockGithub) return mockGithub.actionWorkflows(repo);
   const workflows: ActionWorkflow[] = [];
@@ -4011,27 +3778,6 @@ export async function rerunFailedJobs(repo: string, runId: number): Promise<void
   }, true);
 }
 
-export interface WorkflowRun {
-  id: number;
-  run_attempt: number;
-  head_sha: string;
-  head_branch: string;
-  name: string;
-  path: string;
-  display_title?: string;
-  event?: string;
-  actor?: { login?: string } | null;
-  status: string;
-  conclusion: string | null;
-  created_at?: string;
-  updated_at: string;
-  run_started_at?: string;
-  run_number?: number;
-  pull_requests?: Array<{ number?: number }>;
-  html_url: string | null;
-  check_suite_id?: number;
-  workflow_id?: number;
-}
 export async function fetchWorkflowRun(repo: string, runId: number): Promise<WorkflowRun> {
   if (mockGithub) return mockGithub.workflowRun(repo, runId);
   return githubRestJson<WorkflowRun>("GET", `/repos/${repo}/actions/runs/${runId}`, undefined, repo);
@@ -4167,14 +3913,6 @@ export async function fetchJobLog(repo: string, jobId: number): Promise<string> 
   return download.text();
 }
 
-export interface FileHistoryCommit {
-  sha: string;
-  subject: string;
-  author: string;
-  date: string;
-  prNumber: number | null;
-}
-
 export async function fetchFileHistory(repo: string, path: string, base: string): Promise<FileHistoryCommit[]> {
   if (mockGithub) return mockGithub.fileHistory(repo, path, base);
   const params = new URLSearchParams({ sha: base, path, per_page: "30" });
@@ -4197,14 +3935,6 @@ export async function fetchFileHistory(repo: string, path: string, base: string)
       prNumber: prMatch ? Number(prMatch[1]) : null,
     };
   });
-}
-
-export interface FileHistoryDiff {
-  patch: string | undefined;
-  additions: number;
-  deletions: number;
-  status: string;
-  previous_filename: string | null;
 }
 
 export async function fetchFileHistoryDiff(repo: string, sha: string, path: string): Promise<FileHistoryDiff | null> {
@@ -4234,8 +3964,6 @@ export async function fetchFileHistoryDiff(repo: string, sha: string, path: stri
   };
 }
 
-export type FileContents = { content: string } | { tooLarge: true };
-
 export async function fetchFileContents(repo: string, path: string, sha: string): Promise<FileContents> {
   if (mockGithub) return mockGithub.fileContents(repo, path, sha);
   const encodedPath = path.split("/").map(encodeURIComponent).join("/");
@@ -4246,15 +3974,6 @@ export async function fetchFileContents(repo: string, path: string, sha: string)
   if (Array.isArray(body) || body.encoding !== "base64") return { tooLarge: true };
   return { content: strictUtf8Decoder.decode(Buffer.from(body.content ?? "", "base64")) };
 }
-
-export type PrFileEdit = {
-  repo: string;
-  number: number;
-  path: string;
-  expectedHeadOid: string;
-  content: string;
-  message: string;
-};
 
 type RestPullRepo = { full_name: string; permissions?: { push?: boolean } };
 

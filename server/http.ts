@@ -1,3 +1,8 @@
+import { isGitLab, reviewFeatures, reviewNumber, reviewRef, validRepo } from "../shared/repository.ts";
+import { repositoryRoute, reviewRoute, trustedCli } from "./reviewRoutes.ts";
+import { GitLabError, connectGitLab, gitlabAccount, gitlabHost, gitlabViewer } from "./gitlabClient.ts";
+import * as gitlab from "./gitlabReviews.ts";
+import * as gitlabFiles from "./gitlabFiles.ts";
 import { handleWhiteboard } from "./whiteboard.ts";
 import { codeScanningAlertNumber, isCodeScanningThread, validateCodeScanningDismissal } from "../shared/codeScanning.js";
 import { cookingStage, isBurnt } from "../shared/cookingStage.js";
@@ -76,47 +81,51 @@ import { mergeabilityPending, type MergeabilityFields } from "./mergeabilityRetr
 import { isTransportFailure, lastPollAt, pollOnce, prRowFromDetail, refreshPr, trackedRepos } from "./poller.ts";
 import { greptileRefusal, greptileUsage } from "./greptileBudget.ts";
 import { createConcurrencyLimit, forEachWithConcurrency } from "./concurrency.ts";
+import type {
+  MergedPrAnalytics,
+  FileHistoryCommit,
+  FileHistoryDiff,
+  PrCommentSince,
+  PrDetail,
+  RepositoryOpenPr,
+} from "./review.ts";
 import {
   commitPrFileEdit,
-  commitPrMerge,
-  markPrPathGenerated,
-  prHeadPushAccess,
-  compactReviewHunks,
-  fetchDiff,
   fetchFileContents,
   fetchFileHistory,
   fetchFileHistoryDiff,
   fetchPrDetail,
   fetchPrCommentsSince,
-  fetchPendingReview,
-  fetchGithubQuota,
-  githubUserFallbacks,
   fetchMergedPrAnalytics,
   fetchRepositoryOpenPrs,
-  GithubRequestError,
   rerunFailedJobs,
-  RestRequestError,
-  githubAuthStatus,
-  startGithubSetup,
-  StalePrHeadError,
-  getViewerLogin,
-  MAX_MERGED_PR_ANALYTICS_DAYS,
-  type MergedPrAnalytics,
   lookupPr,
   lookupPrIndexes,
   searchPrs,
   resolveReviewThread,
+  fetchRepoLabels,
+} from "./providers.ts";
+import { StalePrHeadError } from "./review.ts";
+import {
+  commitPrMerge,
+  markPrPathGenerated,
+  prHeadPushAccess,
+  compactReviewHunks,
+  fetchDiff,
+  fetchPendingReview,
+  fetchGithubQuota,
+  githubUserFallbacks,
+  GithubRequestError,
+  RestRequestError,
+  githubAuthStatus,
+  startGithubSetup,
+  getViewerLogin,
+  MAX_MERGED_PR_ANALYTICS_DAYS,
   findCodeScanningAlert,
   setCodeScanningAlertResolved,
   viewerRepos,
-  type FileHistoryCommit,
-  type FileHistoryDiff,
   type GithubCredentialQuota,
   type GithubQuota,
-  type PrCommentSince,
-  type PrDetail,
-  type RepositoryOpenPr,
-  fetchRepoLabels,
 } from "./github.ts";
 import {
   proxyReplicaRequest,
@@ -152,6 +161,7 @@ import { applyUsageStatsSetting, trackCliRequest, trackGithubAuth, trackReposCon
 import { applyErrorReportsSetting } from "./sentry.ts";
 import {
   clearRepositoryIssues,
+  clearRepositoryUnavailable,
   retrySystemIssue,
   systemIssues,
 } from "./systemIssues.ts";
@@ -205,6 +215,7 @@ function hotPrLabel(hot: GithubHotPr): string {
 
 // hotPrs: name the PR spending core quota when core is exhausted or cooling down.
 function githubErrorResponse(error: unknown, message = "GitHub request failed", options: { hotPrs?: boolean } = {}): Response {
+  if (error instanceof GitLabError) return json({ error: error.message }, error.status);
   if (!(error instanceof GithubRequestError)) return json({ error: message }, 502);
   const hotPrs = options.hotPrs && error.kind === "quota" && error.resource === "core"
     ? githubHotPrs(Date.now(), error.credential ?? "user") : null;
@@ -260,6 +271,13 @@ function handleOpenPr(parts: string[]): Response | null {
   if (parts[0] !== "open") return null;
   const github = handleOpenGithubPr(parts);
   if (github) return github;
+  if (parts[1] === gitlabHost) {
+    const ref = reviewRef(parts.slice(1).join("/"));
+    if (ref) return protocolRedirect(`prcockpit://pr/${ref.repo}/${ref.number}`);
+  }
+  if (parts.length > 5 && parts[1] === "pr" && parts[2] === gitlabHost && validRepo(parts.slice(2, -1).join("/")) && /^[1-9]\d*$/.test(parts.at(-1)!)) {
+    return protocolRedirect(`prcockpit://pr/${parts.slice(2).join("/")}`);
+  }
   if (parts.length !== 5 || parts[1] !== "pr") return null;
 
   let owner: string;
@@ -279,6 +297,20 @@ function handleOpenPr(parts: string[]): Response | null {
   return protocolRedirect(`prcockpit://pr/${owner}/${repo}/${number}`);
 }
 
+async function handleGitLabAccount(req: Request) {
+  if (req.method === "GET") return json(await gitlabAccount());
+  const origin = req.headers.get("origin");
+  if ((origin && origin !== new URL(req.url).origin) || (req.method === "POST" && !req.headers.get("content-type")?.startsWith("application/json"))) {
+    return json({ error: "Connect from Cockpit settings." }, 403);
+  }
+  if (req.method !== "POST" && req.method !== "DELETE") return json({ error: "Unsupported method" }, 405);
+  const input = req.method === "POST" ? await req.json().catch(() => null) as { token?: unknown } | null : null;
+  if (req.method === "POST" && typeof input?.token !== "string") return json({ error: "GitLab access token required" }, 400);
+  await connectGitLab(typeof input?.token === "string" ? input.token.trim() : null);
+  for (const repo of settingsRepos()) if (isGitLab(repo)) clearRepositoryUnavailable(repo);
+  return json(await gitlabAccount());
+}
+
 async function handleOnboardingRepos(): Promise<Response> {
   try {
     return json(await viewerRepos());
@@ -290,7 +322,7 @@ async function handleOnboardingRepos(): Promise<Response> {
 
 function handleRepoUsers(url: URL): Response {
   const repo = url.searchParams.get("repo") ?? "";
-  if (!/^[^/]+\/[^/]+$/.test(repo)) return json({ error: "invalid repo" }, 400);
+  if (!validRepo(repo)) return json({ error: "invalid repo" }, 400);
   const users = repoUsersCached(repo).map((u) => ({ login: u.login, avatarUrl: u.avatar_url }));
   return json(users);
 }
@@ -299,7 +331,7 @@ const repoLabelsCache = new Map<string, { at: number; labels: Promise<Array<{ na
 
 async function handleRepoLabels(url: URL): Promise<Response> {
   const repo = url.searchParams.get("repo") ?? "";
-  if (!/^[^/]+\/[^/]+$/.test(repo)) return json({ error: "invalid repo" }, 400);
+  if (!validRepo(repo)) return json({ error: "invalid repo" }, 400);
   let entry = repoLabelsCache.get(repo);
   if (!entry || Date.now() - entry.at > 60 * 60_000) {
     entry = { at: Date.now(), labels: fetchRepoLabels(repo) };
@@ -451,9 +483,8 @@ function mediaFields(media: string[] = []): { media: string[]; mediaCount: numbe
 }
 
 // A row's media viewer asks for the whole list only when it opens; rows carry just the first three.
-function handlePrMedia(owner: string, repo: string, number: string): Response {
-  if (!validPrReference(owner, repo, number)) return json({ error: "invalid PR reference" }, 400);
-  const media = getBodyMedia(`${owner}/${repo}`, Number(number));
+function handlePrMedia(repoName: string, num: number): Response {
+  const media = getBodyMedia(repoName, num);
   return media ? json({ media }) : json({ error: "PR is not cached yet" }, 404);
 }
 
@@ -539,7 +570,7 @@ function inboxRows(prs: PrRow[]) {
     let cachedStats = generatedFileStats.get(key);
     if (!cachedStats || cachedStats.base !== base || cachedStats.head !== pr.head_sha || cachedStats.testSource !== testRe.source) cachedStats = undefined;
     let stats = cachedStats ?? statsExcludingFiles(pr.additions, pr.deletions, detail.files, testRe, noGeneratedPaths);
-    if (!cachedStats && !isMockGithub && typeof base === "string" && FULL_SHA_RE.test(base) && FULL_SHA_RE.test(pr.head_sha)
+    if (!cachedStats && !isMockGithub && !isGitLab(pr.repo) && typeof base === "string" && FULL_SHA_RE.test(base) && FULL_SHA_RE.test(pr.head_sha)
       && Array.isArray(detail.files?.nodes) && detail.files.totalCount === detail.files.nodes.length) {
       const generatedPaths = cachedGeneratedPathsFromMirror(pr.repo, base, pr.head_sha, "three-dot");
       if (generatedPaths !== null) {
@@ -557,6 +588,7 @@ function inboxRows(prs: PrRow[]) {
       number: pr.number,
       title: pr.title,
       author: pr.author,
+      ...(isGitLab(pr.repo) ? { avatarUrl: detail.author?.avatarUrl, viewerLogin: detail.viewerLogin } : {}),
       state: pr.state,
       isDraft: pr.is_draft === 1,
       baseRef: pr.base_ref,
@@ -612,20 +644,30 @@ function inboxRows(prs: PrRow[]) {
   return rows;
 }
 
+async function primaryViewer() {
+  if (replicaEnabled()) return replicaViewerLogin();
+  const repos = settingsRepos();
+  if (repos.length && repos.every(isGitLab)) return (await gitlabViewer().catch(() => null))?.username ?? null;
+  return getViewerLogin().catch(() => null);
+}
+
 async function handleInbox(url: URL): Promise<Response> {
   const wantArchived = url.searchParams.get("archived") === "1";
   const archivedKeys = listArchivedKeys();
   let prs = listPrs().filter((pr) => archivedKeys.has(prKey(pr)) === wantArchived);
   const q = url.searchParams.get("q");
-  const viewerLogin = replicaEnabled() ? replicaViewerLogin() : await getViewerLogin().catch(() => null);
+  const viewerLogin = await primaryViewer();
   if (q) {
+    const gitlabLogin = replicaEnabled() ? prs.find((pr) => isGitLab(pr.repo))?.detail_json : null;
+    const gitlabUser = gitlabLogin ? JSON.parse(gitlabLogin).viewerLogin : !replicaEnabled() && settingsRepos().some(isGitLab) ? (await gitlabViewer().catch(() => null))?.username : null;
+    const login = (repo: string) => isGitLab(repo) ? gitlabUser ?? null : viewerLogin;
     const parsed = parseQuery(q);
-    prs = prs.filter((pr) => matchesQuery(queryTarget(pr), parsed, { archived: wantArchived, viewer: viewerLogin }));
+    prs = prs.filter((pr) => matchesQuery(queryTarget(pr), parsed, { archived: wantArchived, viewer: login(pr.repo) }));
     if (wantsHistoricalPrs(parsed)) {
       const liveKeys = new Set(prs.map(prKey));
       const historical = listPrIndex()
         .map(stubPrRowFromIndex)
-        .filter((pr) => !liveKeys.has(prKey(pr)) && matchesQuery(queryTarget(pr), parsed, { archived: false, viewer: viewerLogin }));
+        .filter((pr) => !liveKeys.has(prKey(pr)) && matchesQuery(queryTarget(pr), parsed, { archived: false, viewer: login(pr.repo) }));
       prs = [...prs, ...historical];
     }
   }
@@ -744,6 +786,8 @@ const defaultHttpDependencies: HttpDependencies = {
   webhookCoveredSince,
 };
 async function handleGithubQuota(runtime: HttpRuntime): Promise<Response> {
+  const repos = settingsRepos();
+  if (repos.length && repos.every(isGitLab)) return json(null);
   try {
     return json({ ...await runtime.fetchGithubQuota(), userFallbacks: githubUserFallbacks() });
   } catch (err) {
@@ -795,7 +839,7 @@ async function handleMergedPrAnalytics(url: URL, runtime: HttpRuntime): Promise<
   const rawDays = url.searchParams.get("days");
   const days = rawDays === null ? MAX_MERGED_PR_ANALYTICS_DAYS : Number(rawDays);
   if (
-    !CANONICAL_REPO_RE.test(repo)
+    !validRepo(repo)
     || !validBaseBranch(base)
     || !Number.isSafeInteger(days)
     || days < 1
@@ -828,7 +872,7 @@ async function handleAllPrs(url: URL, runtime: HttpRuntime): Promise<Response> {
   try {
     const tracked = new Set(await runtime.trackedRepos());
     const requested = url.searchParams.getAll("repo");
-    if (requested.some((repo) => !CANONICAL_REPO_RE.test(repo) || !tracked.has(repo))) {
+    if (requested.some((repo) => !validRepo(repo) || !tracked.has(repo))) {
       return json({ error: "repo is not tracked" }, 400);
     }
     const repos = [...new Set(requested.length ? requested : tracked)].sort();
@@ -838,6 +882,8 @@ async function handleAllPrs(url: URL, runtime: HttpRuntime): Promise<Response> {
       if (now - cached.fetchedAt >= ALL_PRS_FRESH_MS) runtime.allPrsCache.delete(scope);
     }
     const prs: RepositoryOpenPr[] = [];
+    const failures: string[] = [];
+    const mixed = repos.some(isGitLab) && repos.some((repo) => !isGitLab(repo));
     for (const repo of repos) {
       let rows = runtime.allPrsCache.get(repo)?.prs;
       if (!rows) {
@@ -849,7 +895,12 @@ async function handleAllPrs(url: URL, runtime: HttpRuntime): Promise<Response> {
           }).finally(() => runtime.allPrsRefreshes.delete(repo));
           runtime.allPrsRefreshes.set(repo, refresh);
         }
-        rows = await refresh;
+        try { rows = await refresh; }
+        catch (error) {
+          if (!mixed || failures.length + 1 === repos.length) throw error;
+          failures.push(repo);
+          continue;
+        }
       }
       for (const pr of rows) {
         const current = getPr(pr.repo, pr.number);
@@ -864,7 +915,7 @@ async function handleAllPrs(url: URL, runtime: HttpRuntime): Promise<Response> {
       || left.number - right.number
     );
     const media = listBodyMedia();
-    return json({ prs: prs.map((pr) => media.has(prKey(pr)) ? { ...pr, ...mediaFields(media.get(prKey(pr))) } : pr) });
+    return json({ ...(failures.length ? { unavailableRepos: failures } : {}), prs: prs.map((pr) => media.has(prKey(pr)) ? { ...pr, ...mediaFields(media.get(prKey(pr))) } : pr) });
   } catch (err) {
     return githubErrorResponse(err);
   }
@@ -1103,22 +1154,18 @@ export function snapshotStatus(fetchedAt: string, lastWebhookAt: string | null, 
 }
 
 async function handlePrDetail(
-  owner: string,
-  repo: string,
-  number: string,
+  repoName: string, num: number,
   runtime: HttpRuntime,
   agentRead = false,
   awaitFresh = false,
   prefetch = false,
   recordView = true,
 ): Promise<Response> {
-  const repoName = `${owner}/${repo}`;
-  const num = Number(number);
   if (prefetch) {
     const cached = cachedPrSnapshot(repoName, num);
     return cached ? json(withBaseBranchPr(repoName, num, JSON.parse(cached.row.detail_json))) : notPreloaded();
   }
-  if (recordView || agentRead) void fetchMirror(repoName).catch(() => {});
+  if ((recordView || agentRead) && !isMockGithub && !isGitLab(repoName)) void fetchMirror(repoName).catch(() => {});
   if (recordView && !agentRead) {
     notePrViewed(repoName, num);
     trackStep("pr-opened");
@@ -1187,7 +1234,7 @@ async function handlePrDetail(
     const snapshotCutoffAt = new Date().toISOString();
     const detail = await runtime.fetchPrDetail(repoName, num, agentRead ? "agent read" : "app detail");
     if (recordView || agentRead) {
-      const actionsCatalog = runtime.cacheGithubActionsForCommit(repoName, num, detail.headRefOid, undefined, true)
+      const actionsCatalog = runtime.cacheGithubActionsForCommit(repoName, num, detail.checksHeadOid ?? detail.headRefOid, undefined, true)
         .catch((error) => console.error(`Actions coverage refresh failed for ${repoName}#${num}:`, error));
       // Agent summaries wait for logs; the PR view paints before the catalog finishes.
       if (agentRead) await actionsCatalog;
@@ -1212,13 +1259,12 @@ async function handlePrDetail(
 
 // bulk cache-warming for the inbox: serves only what's already stored, never hits GitHub
 const BULK_DETAIL_KEY_CAP = 100;
-const BULK_DETAIL_KEY_RE = /^([^/]+\/[^/]+)#(\d+)$/;
 
 function bulkDetailKeys(url: URL): { key: string; repo: string; number: number }[] {
   const keys = (url.searchParams.get("keys") ?? "").split(",").filter(Boolean).slice(0, BULK_DETAIL_KEY_CAP);
   return keys.flatMap((key) => {
-    const match = BULK_DETAIL_KEY_RE.exec(key);
-    return match ? [{ key, repo: match[1]!, number: Number(match[2]) }] : [];
+    const ref = reviewRef(key);
+    return ref ? [{ key, ...ref }] : [];
   });
 }
 
@@ -1249,7 +1295,7 @@ async function handlePrRows(url: URL): Promise<Response> {
     }
   }
   const rows = Object.fromEntries(inboxRows(prs).map((row) => [prKey(row), row]));
-  const viewerLogin = replicaEnabled() ? replicaViewerLogin() : await getViewerLogin().catch(() => null);
+  const viewerLogin = await primaryViewer();
   return json({ rows, viewerLogin });
 }
 
@@ -1406,17 +1452,17 @@ export function buildPrAgentSummary(
   const rollup = detail.lastCommit?.nodes?.[0]?.commit?.statusCheckRollup;
   const checksFetched = detail.lastCommit?.nodes?.[0] !== undefined;
   const checkNodes = currentChecks(rollup?.contexts?.nodes ?? []);
-  const repo = ref.slice(0, ref.lastIndexOf("#"));
-  const number = Number(ref.slice(ref.lastIndexOf("#") + 1));
+  const { repo, number } = reviewRef(ref)!;
+  const checksHead = detail.checksHeadOid ?? detail.headRefOid;
   const observation = actionsObservation(repo, number);
-  const runs = latestActionRunAttempts(workflowRunsForLease(repo, number, detail.headRefOid));
+  const runs = latestActionRunAttempts(workflowRunsForLease(repo, number, checksHead));
   const latestRuns = new Map<string, WorkflowRunRow>();
   for (const run of runs) {
     const identity = run.workflow_path || run.workflow_name;
     if ((latestRuns.get(identity)?.run_id ?? 0) < run.run_id) latestRuns.set(identity, run);
   }
   // Catalog evidence belongs to the head, not to an active viewer or detail-fetch time.
-  const workflowCoverageComplete = observation?.head_sha === detail.headRefOid && observation.bootstrapped_at !== null
+  const workflowCoverageComplete = observation?.head_sha === checksHead && observation.bootstrapped_at !== null
     && checkNodes.every((check) => {
       const runId = check.__typename === "CheckRun" ? check.checkSuite?.workflowRun?.databaseId : null;
       return runId == null || runs.some((run) => run.run_id === runId);
@@ -1444,7 +1490,7 @@ export function buildPrAgentSummary(
   const counts: Record<CheckState, number> = { passed: 0, running: 0, failed: 0, cancelled: 0, skipped: 0 };
   // a cached log turns a red check into something an agent can read without another GitHub call
   const logBytesByJob = new Map<number, number>();
-  for (const job of listRunJobs(ref.slice(0, ref.lastIndexOf("#")), String(detail.headRefOid ?? ""))) {
+  for (const job of listRunJobs(repo, checksHead)) {
     if (job.log_bytes !== null) logBytesByJob.set(job.job_id, job.log_bytes);
   }
   for (const check of checkNodes) {
@@ -1621,7 +1667,7 @@ function reviewHandoffLine(summary: PrAgentSummary): string {
 }
 
 function activeAgentQuota(summary: PrAgentSummary) {
-  const repo = summary.ref.slice(0, summary.ref.lastIndexOf("#"));
+  const { repo } = reviewRef(summary.ref)!;
   return summary.quota?.identities?.find((identity) => identity.kind === "app" && identity.repositories.includes(repo))
     ?? summary.quota;
 }
@@ -1636,11 +1682,12 @@ function coreExhaustionLine(summary: PrAgentSummary): string | null {
 
 export function formatPrAgentSummary(summary: PrAgentSummary, options: AgentSummaryFormatOptions = {}): string {
   const { comments: includeComments = true, body: includeBody = true, digest = false } = options;
-  const number = summary.ref.slice(summary.ref.lastIndexOf("#") + 1);
+  const { repo, number } = reviewRef(summary.ref)!;
+  const ciName = isGitLab(repo) ? "GitLab pipelines" : "GitHub Actions";
   const staleMarkers = reviewBots().flatMap((bot) => bot.staleMarker ? [bot.staleMarker] : []);
   if (digest) return formatPrAgentDigest(summary, includeComments, staleMarkers);
   const lines = [
-    `# Pull Request #${number}: ${summary.title}`,
+    `# ${isGitLab(repo) ? "Merge Request" : "Pull Request"} ${reviewNumber(repo, number)}: ${summary.title}`,
     "",
     `State: ${summary.state}`,
     `Draft: ${summary.draft}`,
@@ -1685,10 +1732,10 @@ export function formatPrAgentSummary(summary: PrAgentSummary, options: AgentSumm
   }
   lines.push(...summary.ci.workflowRuns.map(workflowRunLine));
   if (summary.ci.checks.some((check) => check.logBytes !== null)) {
-    lines.push("", `Read a cached log with \`pr-cockpit ${summary.ref} --logs [check name]\` instead of polling GitHub Actions.`);
+    lines.push("", `Read a cached log with \`pr-cockpit ${summary.ref} --logs [check name]\` instead of polling ${ciName}.`);
   }
   if (summary.ci.running > 0) {
-    lines.push("", `Inspect queued and running Actions state with \`pr-cockpit ${summary.ref} --jobs\` instead of polling GitHub Actions.`);
+    lines.push("", `Inspect queued and running ${reviewFeatures(repo).checks} state with \`pr-cockpit ${summary.ref} --jobs\` instead of polling ${ciName}.`);
   }
 
   if (includeComments && summary.newCommentsSince) {
@@ -1727,21 +1774,12 @@ export function formatPrAgentSummary(summary: PrAgentSummary, options: AgentSumm
   return `${lines.join("\n")}\n`;
 }
 
-const PR_REF_PART_RE = /^[A-Za-z0-9_.-]+$/;
-const PR_NUMBER_RE = /^[1-9][0-9]*$/;
-
-function validPrReference(owner: string, repo: string, number: string): boolean {
-  return PR_REF_PART_RE.test(owner) && PR_REF_PART_RE.test(repo) && PR_NUMBER_RE.test(number);
-}
 
 async function handleAgentPr(
-  owner: string,
-  repo: string,
-  number: string,
+  repoName: string, num: number,
   url: URL,
   runtime: HttpRuntime,
 ): Promise<Response> {
-  if (!validPrReference(owner, repo, number)) return json({ error: "invalid PR reference" }, 400);
   const format = url.searchParams.get("format") ?? "markdown";
   if (format !== "markdown" && format !== "json") return json({ error: "format must be markdown or json" }, 400);
   const commentsInput = url.searchParams.get("comments");
@@ -1763,15 +1801,15 @@ async function handleAgentPr(
 
   let quota: GithubQuota | null = null;
   try {
-    quota = await runtime.fetchGithubQuota();
+    if (!isGitLab(repoName)) quota = await runtime.fetchGithubQuota();
   } catch (err) {
     console.error("GitHub quota fetch failed:", err);
   }
-  const detailResponse = await handlePrDetail(owner, repo, number, runtime, true);
+  const detailResponse = await handlePrDetail(repoName, num, runtime, true);
   if (!detailResponse.ok) return detailResponse;
   const detail = await detailResponse.json() as unknown as PrDetail & { agentSnapshot: AgentSnapshotStatus };
   const { refreshError } = detail.agentSnapshot;
-  detail.agentSnapshot = snapshotStatus(detail.agentSnapshot.fetchedAt, lastWebhookAtForPr(`${owner}/${repo}`, Number(number)));
+  detail.agentSnapshot = snapshotStatus(detail.agentSnapshot.fetchedAt, lastWebhookAtForPr(repoName, num));
   // A webhook may arrive during revalidation. Listen retries rather than emitting that snapshot.
   if (url.searchParams.get("fresh") === "1" && detail.agentSnapshot?.newerActivityAt) {
     return json({ error: "PR snapshot predates known activity" }, 409);
@@ -1780,19 +1818,19 @@ async function handleAgentPr(
   let commentsError: string | null = null;
   if (includeComments && newCommentsSince !== null) {
     try {
-      commentsSince = await runtime.fetchPrCommentsSince(`${owner}/${repo}`, Number(number), newCommentsSince);
+      commentsSince = await runtime.fetchPrCommentsSince(repoName, num, newCommentsSince);
     } catch (err) {
       // The cached PR state is still current; only the comment delta is missing from this answer.
-      console.error(`GitHub comments fetch failed for ${owner}/${repo}#${number}:`, err);
+      console.error(`Comments fetch failed for ${repoName}${reviewNumber(repoName, num)}:`, err);
       commentsError = reconciliationError(err);
     }
   }
-  detail.agentSnapshot = snapshotStatus(detail.agentSnapshot.fetchedAt, lastWebhookAtForPr(`${owner}/${repo}`, Number(number)));
+  detail.agentSnapshot = snapshotStatus(detail.agentSnapshot.fetchedAt, lastWebhookAtForPr(repoName, num));
   if (refreshError && detail.agentSnapshot.newerActivityAt) detail.agentSnapshot.refreshError = refreshError;
   if (url.searchParams.get("fresh") === "1" && detail.agentSnapshot.newerActivityAt) {
     return json({ error: "PR snapshot predates known activity" }, 409);
   }
-  const summary = buildPrAgentSummary(`${owner}/${repo}#${number}`, detail, quota, newCommentsSince, commentsSince, commentsError);
+  const summary = buildPrAgentSummary(`${repoName}${reviewNumber(repoName, num)}`, detail, quota, newCommentsSince, commentsSince, commentsError);
   if (format === "json") return json(summary);
   return new Response(formatPrAgentSummary(summary, { comments: includeComments, body: includeBody, digest }), {
     headers: { "content-type": "text/markdown; charset=utf-8" },
@@ -1918,7 +1956,7 @@ export function normalizeAgentMutation(repo: string, number: number, detail: PrD
     case "review-verdict": {
       const event = fieldValue(input, "event");
       if (event !== "APPROVE" && event !== "REQUEST_CHANGES" && event !== "COMMENT") throw new Error("invalid review event");
-      return { kind: "review-verdict", event, body: requiredString(input, "body") };
+      return { kind: "review-verdict", event, body: requiredString(input, "body"), ...(isGitLab(repo) ? { headSha: detail.headRefOid } : {}) };
     }
     case "update-branch":
     case "ready-for-review":
@@ -1945,6 +1983,7 @@ export function normalizeAgentMutation(repo: string, number: number, detail: PrD
       if (startLine === undefined && startSide === undefined) {
         return {
           kind: "inline-comment",
+          ...(isGitLab(repo) ? { headSha: detail.headRefOid } : {}),
           path: requiredString(input, "path"),
           line: Number(line),
           side,
@@ -1988,10 +2027,7 @@ export function normalizeAgentMutation(repo: string, number: number, detail: PrD
   }
 }
 
-async function handleAgentMutation(owner: string, repo: string, number: string, req: Request): Promise<Response> {
-  if (!validPrReference(owner, repo, number)) return json({ error: "invalid PR reference" }, 400);
-  const repoName = `${owner}/${repo}`;
-  const num = Number(number);
+async function handleAgentMutation(repoName: string, num: number, req: Request): Promise<Response> {
   const stored = cachedPrSnapshot(repoName, num)?.row;
   if (!stored) return json({ error: "PR is not cached yet" }, 404);
   const detail = JSON.parse(stored.detail_json) as PrDetail;
@@ -2010,18 +2046,14 @@ async function handleAgentMutation(owner: string, repo: string, number: string, 
 }
 
 async function handleResolveReviewThread(
-  owner: string,
-  repo: string,
-  number: string,
+  repoName: string, num: number,
   handle: string,
   runtime: HttpRuntime,
   req: Request,
 ): Promise<Response> {
-  if (!validPrReference(owner, repo, number) || !/^[0-9a-f]{10}$/.test(handle)) {
+  if (!/^[0-9a-f]{10}$/.test(handle)) {
     return json({ error: "invalid PR reference or thread handle" }, 400);
   }
-  const repoName = `${owner}/${repo}`;
-  const num = Number(number);
   const stored = cachedPrSnapshot(repoName, num)?.row;
   if (!stored) return json({ error: "PR is not cached yet" }, 404);
   const detail = JSON.parse(stored.detail_json) as PrDetail;
@@ -2036,7 +2068,7 @@ async function handleResolveReviewThread(
   try {
     const text = await req.text();
     const body = text ? JSON.parse(text) : {};
-    if (isCodeScanningThread(thread)) {
+    if (!isGitLab(repoName) && isCodeScanningThread(thread)) {
       dismissal = validateCodeScanningDismissal(body?.codeScanningDismissal);
     } else if (body?.codeScanningDismissal !== undefined) {
       throw new Error("CodeQL dismissal is only available for security-bot threads");
@@ -2082,9 +2114,7 @@ function resolvePrContext(repoName: string, num: number): { headSha: string; hea
   };
 }
 
-async function handlePrConflicts(owner: string, repo: string, number: string): Promise<Response> {
-  const repoName = `${owner}/${repo}`;
-  const num = Number(number);
+async function handlePrConflicts(repoName: string, num: number): Promise<Response> {
   const ctx = resolvePrContext(repoName, num);
   if (!ctx) return json({ error: "PR is not cached yet" }, 404);
   if (isMockGithub) return json({ files: mockGithub!.conflictFiles(repoName, num) });
@@ -2107,10 +2137,8 @@ async function handlePrConflicts(owner: string, repo: string, number: string): P
 
 // The conflict editor's starting point: the latest base branch merged into the cached head, with every
 // conflicted file's text and whether the viewer may push the resolution.
-async function handlePrConflictMerge(owner: string, repo: string, number: string, runtime: HttpRuntime): Promise<Response> {
-  if (!validPrReference(owner, repo, number)) return json({ error: "invalid PR reference" }, 400);
-  const repoName = `${owner}/${repo}`;
-  const num = Number(number);
+async function handlePrConflictMerge(repoName: string, num: number, runtime: HttpRuntime): Promise<Response> {
+  if (!reviewFeatures(repoName).conflictEditor) return json({ error: "Resolve conflicts on GitLab." }, 422);
   const ctx = resolvePrContext(repoName, num);
   if (!ctx) return json({ error: "PR is not cached yet" }, 404);
   if (isMockGithub) {
@@ -2139,10 +2167,7 @@ async function handlePrConflictMerge(owner: string, repo: string, number: string
 
 // Per-commit counts for the timeline. Aggregate mirror file lists here so large histories never
 // cross into the renderer; when the mirror has nothing to say, the client uses GraphQL totals.
-async function handlePrCommitStats(owner: string, repo: string, number: string, url: URL, signal: AbortSignal): Promise<Response> {
-  if (!validPrReference(owner, repo, number)) return json({ error: "invalid PR reference" }, 400);
-  const repoName = `${owner}/${repo}`;
-  const num = Number(number);
+async function handlePrCommitStats(repoName: string, num: number, url: URL, signal: AbortSignal): Promise<Response> {
   const ctx = resolvePrContext(repoName, num);
   if (!ctx) return json({ error: "PR is not cached yet" }, 404);
   if (isMockGithub || !ctx.baseSha) return json({ commits: {} });
@@ -2251,13 +2276,23 @@ function diffRangeParams(url: URL): DiffRangeParams | string {
   return { mode: "three-dot", base: null, head };
 }
 
-async function handlePrDiff(owner: string, repo: string, number: string, url: URL): Promise<Response> {
-  if (!validPrReference(owner, repo, number)) return json({ error: "invalid PR reference" }, 400);
-  const repoName = `${owner}/${repo}`;
-  const num = Number(number);
+async function handlePrDiff(repoName: string, num: number, url: URL): Promise<Response> {
   const params = diffRangeParams(url);
   if (typeof params === "string") return new Response(params, { status: 400 });
   const prefetch = url.searchParams.get("prefetch") === "1";
+
+  if (isGitLab(repoName)) {
+    const ctx = resolvePrContext(repoName, num);
+    const base = params.base ?? ctx?.baseSha;
+    const head = params.head ?? ctx?.headSha;
+    const key = base && head ? `${repoName}:${base}${params.mode === "two-dot" ? ".." : "..."}${head}` : null;
+    const cached = key ? getDiff(key) : null;
+    if (cached !== null) return diffResponse(cached);
+    if (prefetch) return notPreloaded();
+    const patch = await gitlabFiles.fetchDiff(repoName, num, base ?? undefined, head, params.mode === "two-dot");
+    if (key) saveDiff(key, patch);
+    return diffResponse(patch);
+  }
 
   if (params.mode === "two-dot") {
     const { base, head } = params;
@@ -2288,13 +2323,10 @@ async function handlePrDiff(owner: string, repo: string, number: string, url: UR
   }
 }
 
-async function handlePrGeneratedFiles(owner: string, repo: string, number: string, url: URL): Promise<Response> {
-  if (!validPrReference(owner, repo, number)) return json({ error: "invalid PR reference" }, 400);
-  const repoName = `${owner}/${repo}`;
-  const num = Number(number);
+async function handlePrGeneratedFiles(repoName: string, num: number, url: URL): Promise<Response> {
   const params = diffRangeParams(url);
   if (typeof params === "string") return json({ error: params }, 400);
-  if (isMockGithub) return json({ status: "ok", paths: [] });
+  if (isMockGithub || isGitLab(repoName)) return json({ status: "ok", paths: [] });
   const ctx = resolvePrContext(repoName, num);
   if (!ctx) return json({ error: "PR is not cached yet" }, 404);
   const baseCommit = params.base ?? ctx.baseSha ?? `refs/heads/${ctx.baseRef}`;
@@ -2314,10 +2346,9 @@ async function handlePrGeneratedFiles(owner: string, repo: string, number: strin
   }
 }
 
-async function handleAgentPrDiff(owner: string, repo: string, number: string, url: URL): Promise<Response> {
-  if (!validPrReference(owner, repo, number)) return json({ error: "invalid PR reference" }, 400);
-  if (!resolvePrContext(`${owner}/${repo}`, Number(number))) return json({ error: "PR is not cached yet" }, 404);
-  return handlePrDiff(owner, repo, number, url);
+async function handleAgentPrDiff(repoName: string, num: number, url: URL): Promise<Response> {
+  if (!resolvePrContext(repoName, num)) return json({ error: "PR is not cached yet" }, 404);
+  return handlePrDiff(repoName, num, url);
 }
 
 type CachedActionsContext = {
@@ -2331,10 +2362,7 @@ type CachedActionsContext = {
   commits: PullRequestCommit[];
 };
 
-function cachedActionsContext(owner: string, repo: string, number: string, prefetch = false): CachedActionsContext | Response {
-  if (!validPrReference(owner, repo, number)) return json({ error: "invalid PR reference" }, 400);
-  const repoName = `${owner}/${repo}`;
-  const num = Number(number);
+function cachedActionsContext(repoName: string, num: number, prefetch = false): CachedActionsContext | Response {
   const cached = cachedPrSnapshot(repoName, num)?.row;
   if (!cached) return prefetch ? notPreloaded() : json({ error: "PR is not cached yet" }, 404);
   const detail = JSON.parse(cached.detail_json) as PrDetail;
@@ -2346,10 +2374,10 @@ function cachedActionsContext(owner: string, repo: string, number: string, prefe
   return {
     repoName,
     num,
-    headSha: detail.headRefOid,
+    headSha: detail.checksHeadOid ?? detail.headRefOid,
     headBranch: detail.headRefName,
     mergeSha: detail.mergeCommit?.oid ?? null,
-    currentHeadSha: detail.headRefOid,
+    currentHeadSha: detail.checksHeadOid ?? detail.headRefOid,
     baseSha: detail.baseRefOid ?? null,
     commits,
   };
@@ -2381,19 +2409,17 @@ async function mirroredActionCommits(context: CachedActionsContext, prefetch = f
 }
 
 async function selectedActionsContext(
-  owner: string,
-  repo: string,
-  number: string,
+  repoName: string, num: number,
   url: URL,
   prefetch = false,
 ): Promise<CachedActionsContext | Response> {
-  const context = cachedActionsContext(owner, repo, number, prefetch);
+  const context = cachedActionsContext(repoName, num, prefetch);
   if (context instanceof Response) return context;
   const requested = url.searchParams.get("sha");
   if (requested === null || requested === context.currentHeadSha) return context;
   if (!FULL_SHA_RE.test(requested)) return json({ error: "invalid commit SHA" }, 400);
   if (context.commits.some((commit) => commit.sha === requested)) return { ...context, headSha: requested };
-  if (!isMockGithub) {
+  if (!isMockGithub && !isGitLab(repoName)) {
     const commits = await mirroredActionCommits(context, prefetch);
     if (commits instanceof Response) return commits;
     if (commits?.some((commit) => commit.sha === requested)) return { ...context, headSha: requested };
@@ -2402,19 +2428,19 @@ async function selectedActionsContext(
   return json({ error: "commit is not part of this pull request" }, 400);
 }
 
-async function handleActionCommits(owner: string, repo: string, number: string, url: URL): Promise<Response> {
+async function handleActionCommits(repoName: string, num: number, url: URL): Promise<Response> {
   const prefetch = url.searchParams.get("prefetch") === "1";
-  const context = cachedActionsContext(owner, repo, number, prefetch);
+  const context = cachedActionsContext(repoName, num, prefetch);
   if (context instanceof Response) return context;
-  if (isMockGithub) return json({ headSha: context.currentHeadSha, commits: context.commits });
+  if (isMockGithub || isGitLab(repoName)) return json({ headSha: context.currentHeadSha, commits: context.commits });
   const commits = await mirroredActionCommits(context, prefetch);
   if (commits instanceof Response) return commits;
   if (!commits) return prefetch ? notPreloaded() : json({ error: "Pull request commits are still loading" }, 503);
   return json({ headSha: context.currentHeadSha, commits });
 }
 
-async function handleActionsLease(owner: string, repo: string, number: string, runtime: HttpRuntime): Promise<Response> {
-  const context = cachedActionsContext(owner, repo, number);
+async function handleActionsLease(repoName: string, num: number, runtime: HttpRuntime): Promise<Response> {
+  const context = cachedActionsContext(repoName, num);
   if (context instanceof Response) return context;
   await runtime.activateActionsLease(context.repoName, context.num, context.headSha);
   return json({ ok: true });
@@ -2668,6 +2694,12 @@ async function handleRerunFailedJobs(repo: string, runId: number, runtime: HttpR
   if (!hasFailedJobs) return json({ error: "This workflow run has no failed jobs to re-run" }, 409);
   try {
     await runtime.rerunFailedJobs(repo, runId);
+    if (isGitLab(repo)) {
+      await runtime.refreshRepoActionsRun(run);
+      const refreshed = latestWorkflowRunAttempt(repo, runId)!;
+      await cacheRepoActionsRunJobs(refreshed);
+      return json({ ok: true, run: serializeActionRun(refreshed) });
+    }
     const queued = queueWorkflowRunRerun(repo, runId, isMockGithub ? "in_progress" : "queued");
     if (!queued) return json({ error: "workflow run disappeared before it could be queued" }, 409);
     const workflow = listActionWorkflows([repo])
@@ -2715,17 +2747,18 @@ async function handleRepoActionLog(jobId: string, url: URL): Promise<Response> {
 }
 
 async function refreshActionsContext(context: CachedActionsContext, runtime: HttpRuntime): Promise<void> {
-  if (context.headSha !== context.currentHeadSha) {
-    await runtime.cacheGithubActionsForCommit(context.repoName, context.num, context.headSha);
+  const current = context.headSha === context.currentHeadSha;
+  if (!current || isGitLab(context.repoName)) {
+    await runtime.cacheGithubActionsForCommit(context.repoName, context.num, context.headSha, undefined, current);
     return;
   }
   void runtime.activateActionsLease(context.repoName, context.num, context.headSha).catch((error) => {
     console.error(`Actions cache refresh failed for ${context.repoName}#${context.num}:`, error);
   });
 }
-async function handleActions(owner: string, repo: string, number: string, url: URL, runtime: HttpRuntime): Promise<Response> {
+async function handleActions(repoName: string, num: number, url: URL, runtime: HttpRuntime): Promise<Response> {
   const prefetch = url.searchParams.get("prefetch") === "1";
-  const context = await selectedActionsContext(owner, repo, number, url, prefetch);
+  const context = await selectedActionsContext(repoName, num, url, prefetch);
   if (context instanceof Response) return context;
   try {
     if (!prefetch) await refreshActionsContext(context, runtime);
@@ -2747,9 +2780,9 @@ async function handleActions(owner: string, repo: string, number: string, url: U
     return json({ error: error instanceof Error ? error.message : String(error) }, 502);
   }
 }
-async function handleActionGraphs(owner: string, repo: string, number: string, url: URL, runtime: HttpRuntime): Promise<Response> {
+async function handleActionGraphs(repoName: string, num: number, url: URL, runtime: HttpRuntime): Promise<Response> {
   const prefetch = url.searchParams.get("prefetch") === "1";
-  const context = await selectedActionsContext(owner, repo, number, url, prefetch);
+  const context = await selectedActionsContext(repoName, num, url, prefetch);
   if (context instanceof Response) return context;
   try {
     if (prefetch) {
@@ -2766,14 +2799,12 @@ async function handleActionGraphs(owner: string, repo: string, number: string, u
 
 
 async function handleActionLog(
-  owner: string,
-  repo: string,
-  number: string,
+  repoName: string, num: number,
   jobId: string,
   url: URL,
   runtime: HttpRuntime,
 ): Promise<Response> {
-  const context = await selectedActionsContext(owner, repo, number, url);
+  const context = await selectedActionsContext(repoName, num, url);
   if (context instanceof Response) return context;
   const id = Number(jobId);
   if (!Number.isSafeInteger(id) || id <= 0) return json({ error: "invalid job id" }, 400);
@@ -2815,8 +2846,8 @@ function selectedActionsRun(context: CachedActionsContext, url: URL): WorkflowRu
   return owned ? run : json({ error: "Actions run or attempt is not cached for this PR branch or merge commit" }, 404);
 }
 
-function handleAgentPrJobs(owner: string, repo: string, number: string, url: URL): Response {
-  const context = cachedActionsContext(owner, repo, number);
+function handleAgentPrJobs(repoName: string, num: number, url: URL): Response {
+  const context = cachedActionsContext(repoName, num);
   if (context instanceof Response) return context;
   const selectedRun = selectedActionsRun(context, url);
   if (selectedRun instanceof Response) return selectedRun;
@@ -2840,13 +2871,11 @@ function handleAgentPrJobs(owner: string, repo: string, number: string, url: URL
 }
 
 async function handleAgentCacheRun(
-  owner: string,
-  repo: string,
-  number: string,
+  repoName: string, num: number,
   runId: string,
   runtime: HttpRuntime,
 ): Promise<Response> {
-  const context = cachedActionsContext(owner, repo, number);
+  const context = cachedActionsContext(repoName, num);
   if (context instanceof Response) return context;
   const id = Number(runId);
   if (!Number.isSafeInteger(id) || id <= 0) return json({ error: "valid Actions run ID required" }, 400);
@@ -2878,8 +2907,8 @@ async function handleAgentCacheRun(
   }
 }
 
-async function handleAgentPrLogs(owner: string, repo: string, number: string, url: URL): Promise<Response> {
-  const context = cachedActionsContext(owner, repo, number);
+async function handleAgentPrLogs(repoName: string, num: number, url: URL): Promise<Response> {
+  const context = cachedActionsContext(repoName, num);
   if (context instanceof Response) return context;
   const selectedRun = selectedActionsRun(context, url);
   if (selectedRun instanceof Response) return selectedRun;
@@ -2920,8 +2949,7 @@ async function refreshActiveRuns(runs: WorkflowRunRow[], runtime: HttpRuntime): 
 }
 
 // Branch runs (staging and production deploys among them) that belong to no PR.
-async function handleAgentRepoRuns(owner: string, name: string, url: URL, runtime: HttpRuntime): Promise<Response> {
-  const repo = `${owner}/${name}`;
+async function handleAgentRepoRuns(repo: string, url: URL, runtime: HttpRuntime): Promise<Response> {
   if (!(await trackedRepos()).includes(repo)) return json({ error: "repo is not tracked" }, 404);
   const branch = url.searchParams.get("branch") ?? "";
   const workflows = url.searchParams.getAll("workflow").filter(Boolean);
@@ -2969,8 +2997,7 @@ async function handleAgentRepoRuns(owner: string, name: string, url: URL, runtim
   });
 }
 
-async function handleAgentRepoCacheRun(owner: string, name: string, runId: string, runtime: HttpRuntime): Promise<Response> {
-  const repo = `${owner}/${name}`;
+async function handleAgentRepoCacheRun(repo: string, runId: string, runtime: HttpRuntime): Promise<Response> {
   if (!(await trackedRepos()).includes(repo)) return json({ error: "repo is not tracked" }, 404);
   const id = Number(runId);
   if (!Number.isSafeInteger(id) || id <= 0) return json({ error: "valid Actions run ID required" }, 400);
@@ -2988,8 +3015,7 @@ async function handleAgentRepoCacheRun(owner: string, name: string, runId: strin
   }
 }
 
-async function handleAgentRepoLogs(owner: string, name: string, url: URL): Promise<Response> {
-  const repo = `${owner}/${name}`;
+async function handleAgentRepoLogs(repo: string, url: URL): Promise<Response> {
   if (!(await trackedRepos()).includes(repo)) return json({ error: "repo is not tracked" }, 404);
   const runId = Number(url.searchParams.get("runId"));
   if (!Number.isSafeInteger(runId) || runId <= 0) return json({ error: "valid Actions run ID required" }, 400);
@@ -3001,18 +3027,22 @@ async function handleAgentRepoLogs(owner: string, name: string, url: URL): Promi
   });
 }
 
-async function handleAgentPrFile(owner: string, repo: string, number: string, url: URL): Promise<Response> {
-  if (!validPrReference(owner, repo, number)) return json({ error: "invalid PR reference" }, 400);
+async function handleAgentPrFile(repoName: string, num: number, url: URL): Promise<Response> {
   const path = url.searchParams.get("path") ?? "";
   if (!path || path.startsWith("/") || path.includes("\0")) return json({ error: "valid path query param required" }, 400);
 
-  const repoName = `${owner}/${repo}`;
-  const num = Number(number);
   const ctx = resolvePrContext(repoName, num);
   if (!ctx) return json({ error: "PR is not cached yet" }, 404);
 
-  const cached = getFileContents(ctx.headSha, path);
+  const cacheKey = isGitLab(repoName) ? `${repoName}:${ctx.headSha}` : ctx.headSha;
+  const cached = getFileContents(cacheKey, path);
   if (cached !== null) return new Response(cached, { headers: { "content-type": "text/plain; charset=utf-8" } });
+  if (isGitLab(repoName)) {
+    const file = await fetchFileContents(repoName, path, ctx.headSha);
+    if ("tooLarge" in file) return json({ error: "file too large" }, 413);
+    saveFileContents(cacheKey, path, file.content);
+    return new Response(file.content, { headers: { "content-type": "text/plain; charset=utf-8" } });
+  }
   if (isMockGithub) return json({ error: "file is not cached" }, 404);
 
   let result = await fileFromMirror(repoName, ctx.headSha, path);
@@ -3032,7 +3062,7 @@ async function handleAgentPrFile(owner: string, repo: string, number: string, ur
     }
   }
   if (result.status === "ok") {
-    saveFileContents(ctx.headSha, path, result.content);
+    saveFileContents(cacheKey, path, result.content);
     return new Response(result.content, { headers: { "content-type": "text/plain; charset=utf-8" } });
   }
   if (result.status === "not-found" || result.status === "missing-commit") return json({ error: "not found" }, 404);
@@ -3042,9 +3072,9 @@ async function handleAgentPrFile(owner: string, repo: string, number: string, ur
 async function handleSearchPrs(url: URL): Promise<Response> {
   const q = url.searchParams.get("q")?.trim() ?? "";
   if (!q) return json({ results: [] });
-  const repos = await trackedRepos();
-  const results = await searchPrs(repos, q);
-  const numMatch = q.match(/^#?(\d+)$/);
+  const repos = (await trackedRepos()).filter((repo) => !q.startsWith("!") || isGitLab(repo));
+  const results = /^[#!]?\d+$/.test(q) ? [] : await searchPrs(repos, q);
+  const numMatch = q.match(/^[#!]?(\d+)$/);
   if (numMatch) {
     const number = Number(numMatch[1]);
     const lookups = await Promise.all(repos.map((r) => lookupPr(r, number).catch(() => null)));
@@ -3061,22 +3091,22 @@ async function handleFile(url: URL): Promise<Response> {
   const repo = url.searchParams.get("repo");
   const path = url.searchParams.get("path");
   const sha = url.searchParams.get("sha");
-  if (!repo || !path || !sha) return json({ error: "repo, path and sha query params required" }, 400);
+  if (!validRepo(repo) || !isRepoFilePath(path) || !sha) return json({ error: "repo, path and sha query params required" }, 400);
 
-  const cached = getFileContents(sha, path);
+  const cacheKey = isGitLab(repo) ? `${repo}:${sha}` : sha;
+  const cached = getFileContents(cacheKey, path);
   if (cached !== null) return json({ content: cached });
 
   try {
     const result = await fetchFileContents(repo, path, sha);
     if ("tooLarge" in result) return json({ tooLarge: true });
-    saveFileContents(sha, path, result.content);
+    saveFileContents(cacheKey, path, result.content);
     return json({ content: result.content });
   } catch (error) {
     return githubErrorResponse(error, "GitHub file fetch failed");
   }
 }
 
-const CANONICAL_REPO_RE = /^(?!\.{1,2}\/)[A-Za-z0-9_.-]+\/(?!\.{1,2}$)[A-Za-z0-9_.-]+$/;
 const MAX_COMMIT_HEADLINE_LENGTH = 200;
 function isRepoFilePath(value: unknown): value is string {
   return typeof value === "string"
@@ -3125,7 +3155,7 @@ async function handlePrFileEdit(req: Request, runtime: HttpRuntime): Promise<Res
   const { repo, number, path, expectedHeadOid, content, message } = body as Record<string, unknown>;
   if (
     typeof repo !== "string"
-    || !CANONICAL_REPO_RE.test(repo)
+    || !validRepo(repo)
     || typeof number !== "number"
     || !Number.isSafeInteger(number)
     || number <= 0
@@ -3159,6 +3189,7 @@ async function handlePrFileEdit(req: Request, runtime: HttpRuntime): Promise<Res
     if (error instanceof StalePrHeadError) {
       return json({ error: error.message, code: "stale-head" }, 409);
     }
+    if (isGitLab(repo)) return githubErrorResponse(error, "GitLab commit failed");
     const workflowScopeMissing = isWorkflowScopeError(path, error);
     const requiredScopes = workflowScopeMissing ? ["repo", "workflow"] : ["repo"];
     let auth = await runtime.githubAuthStatus(requiredScopes);
@@ -3175,7 +3206,8 @@ async function handleMarkGenerated(req: Request, runtime: HttpRuntime): Promise<
   const body: unknown = await req.json().catch(() => null);
   if (!body || typeof body !== "object" || Array.isArray(body)) return json({ error: "invalid generated-file request" }, 400);
   const { repo, number, pattern } = body as Record<string, unknown>;
-  if (typeof repo !== "string" || !CANONICAL_REPO_RE.test(repo)
+  if (typeof repo === "string" && !reviewFeatures(repo).markGenerated) return json({ error: "Generated file rules require GitHub." }, 422);
+  if (typeof repo !== "string" || !validRepo(repo)
     || typeof number !== "number" || !Number.isSafeInteger(number) || number <= 0
     || !isReviewPathPattern(pattern)) {
     return json({ error: "invalid generated-file request" }, 400);
@@ -3213,9 +3245,10 @@ async function handlePrConflictMergeCommit(req: Request, runtime: HttpRuntime): 
   const body: unknown = await req.json().catch(() => null);
   if (!body || typeof body !== "object" || Array.isArray(body)) return json({ error: "invalid merge request" }, 400);
   const { repo, number, expectedHeadOid, baseOid, files } = body as Record<string, unknown>;
+  if (typeof repo === "string" && !reviewFeatures(repo).conflictEditor) return json({ error: "Resolve conflicts on GitLab." }, 422);
   const resolutions = conflictResolutions(files);
   if (
-    typeof repo !== "string" || !CANONICAL_REPO_RE.test(repo)
+    typeof repo !== "string" || !validRepo(repo)
     || typeof number !== "number" || !Number.isSafeInteger(number) || number <= 0
     || typeof expectedHeadOid !== "string" || !FULL_SHA_RE.test(expectedHeadOid)
     || typeof baseOid !== "string" || !FULL_SHA_RE.test(baseOid)
@@ -3277,7 +3310,7 @@ async function handleCommitMessage(req: Request, runtime: HttpRuntime): Promise<
   const { repo, number, path, hunk } = body as Record<string, unknown>;
   if (
     typeof repo !== "string"
-    || !CANONICAL_REPO_RE.test(repo)
+    || !validRepo(repo)
     || typeof number !== "number"
     || !Number.isSafeInteger(number)
     || number <= 0
@@ -3394,7 +3427,6 @@ async function handleAsk(req: Request): Promise<Response> {
   return new Response(stream, { headers: { "content-type": "application/x-ndjson", "cache-control": "no-store" } });
 }
 
-const REPO_RE = /^[^/]+\/[^/]+$/;
 // headRef reaches `git fetch origin <ref>` - a leading-dash value would be parsed as a git option, so forbid it
 const REF_RE = /^[A-Za-z0-9._][A-Za-z0-9._/-]*$/;
 
@@ -3405,7 +3437,7 @@ async function handleRepoSearch(req: Request, url: URL): Promise<Response> {
   const sha = url.searchParams.get("sha") ?? "";
   const headRef = url.searchParams.get("headRef") ?? "";
   const q = url.searchParams.get("q") ?? "";
-  if (!REPO_RE.test(repo) || !FULL_SHA_RE.test(sha) || !REF_RE.test(headRef)) return json({ error: "invalid repo/sha/headRef" }, 400);
+  if (!validRepo(repo) || !FULL_SHA_RE.test(sha) || !REF_RE.test(headRef)) return json({ error: "invalid repo/sha/headRef" }, 400);
   if (q.length < MIN_SEARCH_QUERY) return json({ status: "ok", matches: [] });
   return withSearchCtx(repo, headRef, sha, async (ctx) => {
     if (ctx.status !== "ok") return json({ status: ctx.status });
@@ -3418,7 +3450,7 @@ async function handleRepoDefinition(req: Request, url: URL): Promise<Response> {
   const headRef = url.searchParams.get("headRef") ?? "";
   const symbol = url.searchParams.get("symbol") ?? "";
   const fromPath = url.searchParams.get("path") ?? "";
-  if (!REPO_RE.test(repo) || !FULL_SHA_RE.test(sha) || !REF_RE.test(headRef) || !symbol || symbol.length > 200 || !fromPath) {
+  if (!validRepo(repo) || !FULL_SHA_RE.test(sha) || !REF_RE.test(headRef) || !symbol || symbol.length > 200 || !fromPath) {
     return json({ error: "invalid repo/sha/headRef/symbol/path" }, 400);
   }
   const line = Number(url.searchParams.get("line") ?? "");
@@ -3438,7 +3470,7 @@ async function handleRepoFiles(url: URL): Promise<Response> {
   const repo = url.searchParams.get("repo") ?? "";
   const sha = url.searchParams.get("sha") ?? "";
   const headRef = url.searchParams.get("headRef") ?? "";
-  if (!REPO_RE.test(repo) || !FULL_SHA_RE.test(sha) || !REF_RE.test(headRef)) return json({ error: "invalid repo/sha/headRef" }, 400);
+  if (!validRepo(repo) || !FULL_SHA_RE.test(sha) || !REF_RE.test(headRef)) return json({ error: "invalid repo/sha/headRef" }, 400);
   return withSearchCtx(repo, headRef, sha, async (ctx) => {
     if (ctx.status !== "ok") return json({ status: ctx.status });
     void prewarmCodeSearch(ctx.checkout, repo, sha);
@@ -3453,7 +3485,7 @@ async function handleRepoFile(url: URL): Promise<Response> {
   const sha = url.searchParams.get("sha") ?? "";
   const headRef = url.searchParams.get("headRef") ?? "";
   const path = url.searchParams.get("path") ?? "";
-  if (!REPO_RE.test(repo) || !FULL_SHA_RE.test(sha) || !REF_RE.test(headRef) || !path) {
+  if (!validRepo(repo) || !FULL_SHA_RE.test(sha) || !REF_RE.test(headRef) || !path) {
     return json({ error: "invalid repo/sha/headRef/path" }, 400);
   }
   return withSearchCtx(repo, headRef, sha, (ctx) => {
@@ -3468,7 +3500,7 @@ async function handleRepoFile(url: URL): Promise<Response> {
 async function handleRepoBranches(url: URL): Promise<Response> {
   if (!readSettings().file_finder_enabled) return json({ error: "not found" }, 404);
   const repo = url.searchParams.get("repo") ?? "";
-  if (!REPO_RE.test(repo)) return json({ error: "invalid repo" }, 400);
+  if (!validRepo(repo)) return json({ error: "invalid repo" }, 400);
   try {
     await fetchMirror(repo, INCREMENTAL_FETCH_TIMEOUT_MS);
   } catch (error) {
@@ -3484,7 +3516,7 @@ async function handleRepoBranches(url: URL): Promise<Response> {
 // Quick actions are repository configuration: always the default branch in the local mirror, never a PR's copy.
 async function handleRepoQuickActions(url: URL): Promise<Response> {
   const repo = url.searchParams.get("repo") ?? "";
-  if (!REPO_RE.test(repo)) return json({ error: "invalid repo" }, 400);
+  if (!validRepo(repo)) return json({ error: "invalid repo" }, 400);
   const result = await fileFromMirror(repo, "HEAD", QUICK_ACTIONS_PATH);
   if (result.status === "no-mirror" || result.status === "missing-commit") {
     void fetchMirror(repo).catch(() => {});
@@ -3504,7 +3536,7 @@ async function handleFileHistory(req: Request, url: URL): Promise<Response> {
   const base = url.searchParams.get("base") ?? "";
   const symbol = url.searchParams.get("symbol") ?? "";
   const baseSha = url.searchParams.get("baseSha") ?? "";
-  if (!REPO_RE.test(repo) || !path || !REF_RE.test(base)) return json({ error: "invalid repo/path/base" }, 400);
+  if (!validRepo(repo) || !path || !REF_RE.test(base)) return json({ error: "invalid repo/path/base" }, 400);
   if (symbol && (!FULL_SHA_RE.test(baseSha) || symbol.length > 200)) {
     return json({ error: "invalid symbol history ref" }, 400);
   }
@@ -3544,7 +3576,7 @@ async function handleFileHistoryDiff(req: Request, url: URL): Promise<Response> 
   const sha = url.searchParams.get("sha") ?? "";
   const path = url.searchParams.get("path") ?? "";
   const local = url.searchParams.get("local") === "1";
-  if (!REPO_RE.test(repo) || !FULL_SHA_RE.test(sha) || !path) return json({ error: "invalid repo/sha/path" }, 400);
+  if (!validRepo(repo) || !FULL_SHA_RE.test(sha) || !path) return json({ error: "invalid repo/sha/path" }, 400);
   const key = `${local ? "local" : "github"}\n${repo}\n${sha}\n${path}`;
   if (fileHistoryDiffCache.has(key)) return json(fileHistoryDiffCache.get(key) ?? { notFound: true });
   try {
@@ -3572,7 +3604,6 @@ async function handleFileHistoryDiff(req: Request, url: URL): Promise<Response> 
 }
 
 const PR_INDEX_KEY_CAP = 100;
-const PR_INDEX_KEY_RE = /^([^/]+\/[^/]+)#(\d+)$/;
 
 function prIndexResponse(rows: PrIndexRow[]): Response {
   return json({
@@ -3596,8 +3627,8 @@ async function handlePrIndex(url: URL, runtime: HttpRuntime): Promise<Response> 
     .split(",")
     .slice(0, PR_INDEX_KEY_CAP)
     .flatMap((key) => {
-      const match = PR_INDEX_KEY_RE.exec(key);
-      return match ? [{ key, repo: match[1]!, number: Number(match[2]) }] : [];
+      const ref = reviewRef(key);
+      return ref ? [{ key, ...ref }] : [];
     });
   const byKey = new Map<string, PrIndexRow>();
   const missingByRepo = new Map<string, number[]>();
@@ -3652,17 +3683,14 @@ async function handleRefresh(runtime: HttpRuntime): Promise<Response> {
 }
 
 async function handlePendingReview(
-  owner: string,
-  repo: string,
-  number: string,
+  repoName: string, num: number,
   req: Request,
   runtime: HttpRuntime,
 ): Promise<Response> {
   const enabled = pendingReviewsEnabled() || req.headers.get("x-pr-cockpit-replica-pending-reviews") === "1";
-  if (!enabled) return json({ review: null });
-  if (!validPrReference(owner, repo, number)) return json({ error: "invalid pull request reference" }, 400);
+  if (!enabled || !reviewFeatures(repoName).pendingReviews) return json({ review: null });
   try {
-    return json({ review: await runtime.fetchPendingReview(`${owner}/${repo}`, Number(number)) });
+    return json({ review: await runtime.fetchPendingReview(repoName, num) });
   } catch (error) {
     return githubErrorResponse(error, "GitHub pending review fetch failed");
   }
@@ -3813,7 +3841,8 @@ async function relayAppExists(): Promise<boolean> {
 
 async function handleRelayCoverage(url: URL): Promise<Response> {
   const param = url.searchParams.get("repos");
-  const repos = param !== null ? param.split(",").map((r) => r.trim()).filter(Boolean) : settingsRepos();
+  const repos = (param !== null ? param.split(",").map((r) => r.trim()).filter(Boolean) : settingsRepos()).filter((repo) => validRepo(repo) && !isGitLab(repo));
+  if (repos.length === 0) return json({ repos: {}, installUrl: null, appExists: false });
   if (isMockGithub) {
     return json({ repos: Object.fromEntries(repos.map((repo) => [repo, true])), installUrl: RELAY_APP_INSTALL_URL, appExists: true });
   }
@@ -4043,13 +4072,10 @@ async function handleReorder(req: Request): Promise<Response> {
 }
 
 // Consent only for the exact open PR; it launches nothing and changes no merge gate.
-async function handleMergeApproval(owner: string, repo: string, number: string, req: Request): Promise<Response> {
-  if (!validPrReference(owner, repo, number)) return json({ error: "invalid PR reference" }, 400);
+async function handleMergeApproval(repoName: string, num: number, req: Request): Promise<Response> {
   const body: unknown = await req.json().catch(() => null);
   const approved = body && typeof body === "object" && "approved" in body ? body.approved : null;
   if (typeof approved !== "boolean") return json({ error: "approved must be a boolean" }, 400);
-  const repoName = `${owner}/${repo}`;
-  const num = Number(number);
   if (approved) {
     if (!safeMergeApprovalEnabled()) return json({ error: "safe merge approval is disabled" }, 409);
     const pr = getPr(repoName, num);
@@ -4102,20 +4128,15 @@ async function requiredReviewSucceeded(
 
 // Only an agent marks a PR ready for review, at the head it verified; the app may only clear the mark.
 async function handleReviewHandoff(
-  owner: string,
-  repo: string,
-  number: string,
+  repoName: string, num: number,
   req: Request,
   runtime: HttpRuntime,
   agent: boolean,
 ): Promise<Response> {
-  if (!validPrReference(owner, repo, number)) return json({ error: "invalid PR reference" }, 400);
   const body: unknown = await req.json().catch(() => null);
   const ready = body && typeof body === "object" && "ready" in body ? body.ready : null;
   if (typeof ready !== "boolean") return json({ error: "ready must be a boolean" }, 400);
   if (ready && !agent) return json({ error: "only an agent marks a PR ready for review" }, 403);
-  const repoName = `${owner}/${repo}`;
-  const num = Number(number);
   let headSha: string | null = null;
   if (ready) {
     if (!getPr(repoName, num)) return json({ error: `${repoName}#${num} is not an open inbox PR` }, 409);
@@ -4154,14 +4175,11 @@ async function handleReviewHandoff(
 // An agent marks a PR Merging once Theo approved it in chat, so the queue shows it needs no second look.
 // The mark is display only: it grants no merge authority and is not safe-merge approval. It survives pushes and
 // ends on close, merge, or unmark; the app may only clear it.
-async function handleMergingMark(owner: string, repo: string, number: string, req: Request, agent: boolean): Promise<Response> {
-  if (!validPrReference(owner, repo, number)) return json({ error: "invalid PR reference" }, 400);
+async function handleMergingMark(repoName: string, num: number, req: Request, agent: boolean): Promise<Response> {
   const body: unknown = await req.json().catch(() => null);
   const merging = body && typeof body === "object" && "merging" in body ? body.merging : null;
   if (typeof merging !== "boolean") return json({ error: "merging must be a boolean" }, 400);
   if (merging && !agent) return json({ error: "only an agent marks a PR merging" }, 403);
-  const repoName = `${owner}/${repo}`;
-  const num = Number(number);
   if (merging) {
     const pr = getPr(repoName, num);
     if (!pr || JSON.parse(pr.detail_json).state !== "OPEN") return json({ error: `${repoName}#${num} is not an open inbox PR` }, 409);
@@ -4191,7 +4209,7 @@ async function handleSwitchBranch(req: Request): Promise<Response> {
   const body = (await req.json()) as { repo?: string; headRef?: string };
   const repo = body.repo;
   const headRef = body.headRef?.trim();
-  if (!repo || !/^[^/]+\/[^/]+$/.test(repo) || !headRef) {
+  if (!repo || !validRepo(repo) || !headRef) {
     return json({ error: "repo and headRef are required" }, 400);
   }
 
@@ -4227,6 +4245,38 @@ async function handleSwitchBranch(req: Request): Promise<Response> {
 
   setLocalCheckoutBranch(repo, headRef);
   return json({ ok: true, checkoutPath, previousBranch, branch: headRef });
+}
+
+async function handleMergeMethod(repoName: string, num: number, req: Request) {
+  let body: unknown;
+  try {
+    body = await req.json();
+  } catch {
+    return json({ error: "invalid JSON body" }, 400);
+  }
+  const method = body && typeof body === "object" && "method" in body ? body.method : null;
+  if (!isMergeMethod(method)) return json({ error: "method must be merge, squash, or rebase" }, 400);
+  if (method === "rebase" && !reviewFeatures(repoName).rebaseMerge) return json({ error: "GitLab controls the merge strategy" }, 422);
+  try {
+    const baseRef = currentBaseRef(repoName, num);
+    setMergeMethodPreference(repoName, baseRef, method);
+    return json({ method, source: "explicit", baseRef });
+  } catch (err) {
+    return json({ error: String(err) }, 409);
+  }
+}
+
+async function handleCheckout(repoName: string, num: number, url: URL) {
+  const headSha = cachedPrSnapshot(repoName, num)?.row.head_sha;
+  if (!headSha || !FULL_SHA_RE.test(headSha)) return json({ error: `no known PR head commit for ${repoName}#${num}` }, 404);
+  try {
+    const checkout = await materializePrWorktree(repoName, num, headSha);
+    return json(await checkoutTargetFor(checkout, url.searchParams.get("file")));
+  } catch (err) {
+    if (err instanceof CheckoutTargetError) return json({ error: err.message }, err.status);
+    if (err instanceof MirrorFetchError) return mirrorErrorResponse(repoName, err);
+    return json({ error: err instanceof Error ? err.message : String(err) }, 502);
+  }
 }
 
 export function buildFetchHandler(port: number, dependencyOverrides: Partial<HttpDependencies> = {}) {
@@ -4330,6 +4380,10 @@ export function buildFetchHandler(port: number, dependencyOverrides: Partial<Htt
       return handleQuickGenerate(req, url);
     }
     if (url.pathname === "/api/ask") return handleAsk(req);
+    if (url.pathname === "/api/gitlab/account") {
+      if (replicaEnabled()) return json({ error: "Manage GitLab on the source Cockpit server." }, 409);
+      return handleGitLabAccount(req);
+    }
     const replicaResponse = await proxyReplicaRequest(req, url);
     if (replicaResponse) return replicaResponse;
 
@@ -4367,18 +4421,6 @@ export function buildFetchHandler(port: number, dependencyOverrides: Partial<Htt
     }
     if (req.method === "GET" && url.pathname === "/api/notifications/workflows") {
       return json({ workflows: listWorkflowNames() });
-    }
-    if (
-      req.method === "POST" &&
-      parts.length === 7 &&
-      parts[0] === "api" &&
-      parts[1] === "actions" &&
-      parts[2] === "runs" &&
-      parts[6] === "rerun-failed-jobs"
-    ) {
-      const runId = Number(parts[5]);
-      if (!Number.isSafeInteger(runId) || runId <= 0) return json({ error: "invalid workflow run id" }, 400);
-      return handleRerunFailedJobs(`${parts[3]}/${parts[4]}`, runId, runtime);
     }
     if (
       req.method === "GET" &&
@@ -4419,6 +4461,7 @@ export function buildFetchHandler(port: number, dependencyOverrides: Partial<Htt
       return json(status);
     }
     if (req.method === "GET" && url.pathname === "/api/onboarding/repos") {
+      if (url.searchParams.get("provider") === "gitlab") return json(await gitlab.viewerRepos());
       return handleOnboardingRepos();
     }
     if (req.method === "GET" && url.pathname === "/api/repo-users") {
@@ -4444,15 +4487,6 @@ export function buildFetchHandler(port: number, dependencyOverrides: Partial<Htt
     }
     if (req.method === "GET" && url.pathname === "/api/pr-states") {
       return handlePrStates(url);
-    }
-    if (
-      req.method === "GET" &&
-      parts.length === 6 &&
-      parts[0] === "api" &&
-      parts[1] === "pr" &&
-      parts[5] === "pending-review"
-    ) {
-      return handlePendingReview(parts[2]!, parts[3]!, parts[4]!, req, runtime);
     }
     if (req.method === "GET" && url.pathname === "/api/file") {
       return handleFile(url);
@@ -4581,7 +4615,7 @@ export function buildFetchHandler(port: number, dependencyOverrides: Partial<Htt
     }
     if (req.method === "POST" && url.pathname === "/api/agents/prompt") {
       const body = (await req.json()) as { repo: string; number: number; instruction: string };
-      if (!/^[^/]+\/[^/]+$/.test(body.repo ?? "") || !Number.isInteger(body.number)) {
+      if (!validRepo(body.repo) || !Number.isInteger(body.number)) {
         return json({ error: "invalid repo/number" }, 400);
       }
       if (typeof body.instruction !== "string" || !body.instruction.trim()) {
@@ -4596,7 +4630,7 @@ export function buildFetchHandler(port: number, dependencyOverrides: Partial<Htt
     }
     if (req.method === "POST" && url.pathname === "/api/agents/autofix") {
       const body = (await req.json()) as { repo: string; number: number };
-      if (!/^[^/]+\/[^/]+$/.test(body.repo ?? "") || !Number.isInteger(body.number)) {
+      if (!validRepo(body.repo) || !Number.isInteger(body.number)) {
         return json({ error: "invalid repo/number" }, 400);
       }
       try {
@@ -4608,7 +4642,7 @@ export function buildFetchHandler(port: number, dependencyOverrides: Partial<Htt
     }
     if (req.method === "POST" && url.pathname === "/api/agents/custom") {
       const body = (await req.json()) as { repo: string; number: number; agentId: string };
-      if (!/^[^/]+\/[^/]+$/.test(body.repo ?? "") || !Number.isInteger(body.number) || typeof body.agentId !== "string") {
+      if (!validRepo(body.repo) || !Number.isInteger(body.number) || typeof body.agentId !== "string") {
         return json({ error: "invalid repo/number/agentId" }, 400);
       }
       try {
@@ -4620,7 +4654,7 @@ export function buildFetchHandler(port: number, dependencyOverrides: Partial<Htt
     }
     if (req.method === "POST" && url.pathname === "/api/agents/kill") {
       const body = (await req.json()) as { repo: string; number: number };
-      if (!/^[^/]+\/[^/]+$/.test(body.repo ?? "") || !Number.isInteger(body.number)) {
+      if (!validRepo(body.repo) || !Number.isInteger(body.number)) {
         return json({ error: "invalid repo/number" }, 400);
       }
       killFixerAgent(body.repo, body.number);
@@ -4647,274 +4681,64 @@ export function buildFetchHandler(port: number, dependencyOverrides: Partial<Htt
       if (!detail) return json({ error: "no such run" }, 404);
       return json(detail);
     }
-    if (
-      req.method === "GET" &&
-      parts.length === 6 &&
-      parts[0] === "api" &&
-      parts[1] === "pr" &&
-      parts[5] === "actions"
-    ) {
-      return handleActions(parts[2]!, parts[3]!, parts[4]!, url, runtime);
-    }
-    if (
-      req.method === "GET" &&
-      parts.length === 7 &&
-      parts[0] === "api" &&
-      parts[1] === "pr" &&
-      parts[5] === "actions" &&
-      parts[6] === "commits"
-    ) {
-      return handleActionCommits(parts[2]!, parts[3]!, parts[4]!, url);
-    }
-    if (
-      req.method === "GET" &&
-      parts.length === 7 &&
-      parts[0] === "api" &&
-      parts[1] === "pr" &&
-      parts[5] === "actions" &&
-      parts[6] === "graph"
-    ) {
-      return handleActionGraphs(parts[2]!, parts[3]!, parts[4]!, url, runtime);
-    }
-    if (
-      req.method === "GET" &&
-      parts.length === 9 &&
-      parts[0] === "api" &&
-      parts[1] === "pr" &&
-      parts[5] === "actions" &&
-      parts[6] === "jobs" &&
-      parts[8] === "log"
-    ) {
-      return handleActionLog(parts[2]!, parts[3]!, parts[4]!, parts[7]!, url, runtime);
-    }
-    if (
-      req.method === "GET" &&
-      parts.length === 6 &&
-      parts[0] === "api" &&
-      parts[1] === "pr" &&
-      parts[5] === "conflicts"
-    ) {
-      return handlePrConflicts(parts[2]!, parts[3]!, parts[4]!);
-    }
-    if (
-      req.method === "GET" &&
-      parts.length === 6 &&
-      parts[0] === "api" &&
-      parts[1] === "pr" &&
-      parts[5] === "conflict-merge"
-    ) {
-      return handlePrConflictMerge(parts[2]!, parts[3]!, parts[4]!, runtime);
-    }
-    if (
-      req.method === "GET" &&
-      parts.length === 6 &&
-      parts[0] === "api" &&
-      parts[1] === "pr" &&
-      parts[5] === "commit-stats"
-    ) {
-      return handlePrCommitStats(parts[2]!, parts[3]!, parts[4]!, url, req.signal);
-    }
-    if (
-      req.method === "GET" &&
-      parts.length === 6 &&
-      parts[0] === "api" &&
-      parts[1] === "pr" &&
-      parts[5] === "media"
-    ) {
-      return handlePrMedia(parts[2]!, parts[3]!, parts[4]!);
-    }
-    if (
-      req.method === "GET" &&
-      parts.length === 6 &&
-      parts[0] === "api" &&
-      parts[1] === "pr" &&
-      parts[5] === "diff"
-    ) {
-      return handlePrDiff(parts[2]!, parts[3]!, parts[4]!, url);
-    }
-    if (
-      req.method === "GET" &&
-      parts.length === 6 &&
-      parts[0] === "api" &&
-      parts[1] === "pr" &&
-      parts[5] === "generated-files"
-    ) {
-      return handlePrGeneratedFiles(parts[2]!, parts[3]!, parts[4]!, url);
-    }
-    if (
-      req.method === "GET" &&
-      parts.length === 7 &&
-      parts[0] === "api" &&
-      parts[1] === "agent" &&
-      parts[2] === "pr"
-    ) {
-      if (parts[6] === "diff") return handleAgentPrDiff(parts[3]!, parts[4]!, parts[5]!, url);
-      if (parts[6] === "jobs") return handleAgentPrJobs(parts[3]!, parts[4]!, parts[5]!, url);
-      if (parts[6] === "logs") return handleAgentPrLogs(parts[3]!, parts[4]!, parts[5]!, url);
-      if (parts[6] === "file") return handleAgentPrFile(parts[3]!, parts[4]!, parts[5]!, url);
-    }
-    if (
-      req.method === "GET" &&
-      parts.length === 6 &&
-      parts[0] === "api" &&
-      parts[1] === "agent" &&
-      parts[2] === "repo" &&
-      (parts[5] === "runs" || parts[5] === "logs")
-    ) {
-      return parts[5] === "runs"
-        ? handleAgentRepoRuns(parts[3]!, parts[4]!, url, runtime)
-        : handleAgentRepoLogs(parts[3]!, parts[4]!, url);
-    }
-    if (
-      req.method === "POST" &&
-      parts.length === 8 &&
-      parts[0] === "api" &&
-      parts[1] === "agent" &&
-      parts[2] === "repo" &&
-      parts[5] === "runs" &&
-      parts[7] === "cache"
-    ) {
-      const trustedCliHost = /^(?:127\.0\.0\.1|\[::1\])(?::\d+)?$/.test(req.headers.get("host") ?? url.host);
-      if (!trustedCliHost || req.headers.get("x-pr-cockpit-cli") !== "1") {
-        return json({ error: "trusted CLI request required" }, 403);
+    if (url.pathname.startsWith("/api/agent/repo/") || url.pathname.startsWith("/api/actions/runs/")) {
+      const target = repositoryRoute(url.pathname);
+      if (!target) return json({ error: "invalid repository or run" }, 400);
+      const { repo, resource } = target;
+      if (req.method === "GET" && resource === "runs") return handleAgentRepoRuns(repo, url, runtime);
+      if (req.method === "GET" && resource === "logs") return handleAgentRepoLogs(repo, url);
+      if (req.method === "POST" && resource.startsWith("runs/")) {
+        if (!trustedCli(req, url)) return json({ error: "trusted CLI request required" }, 403);
+        return handleAgentRepoCacheRun(repo, resource.split("/")[1]!, runtime);
       }
-      return handleAgentRepoCacheRun(parts[3]!, parts[4]!, parts[6]!, runtime);
+      if (req.method === "POST" && Number.isSafeInteger(Number(resource))) return handleRerunFailedJobs(repo, Number(resource), runtime);
     }
-    if (
-      req.method === "POST" &&
-      parts.length === 9 &&
-      parts[0] === "api" &&
-      parts[1] === "agent" &&
-      parts[2] === "pr" &&
-      parts[6] === "runs" &&
-      parts[8] === "cache"
-    ) {
-      const trustedCliHost = /^(?:127\.0\.0\.1|\[::1\])(?::\d+)?$/.test(req.headers.get("host") ?? url.host);
-      if (!trustedCliHost || req.headers.get("x-pr-cockpit-cli") !== "1") {
-        return json({ error: "trusted CLI request required" }, 403);
+    if (url.pathname.startsWith("/api/pr/") || url.pathname.startsWith("/api/agent/pr/")) {
+      const target = reviewRoute(url.pathname);
+      if (!target) return json({ error: "invalid PR reference" }, 400);
+      const { repo: repoName, num, resource, agent } = target;
+      if (agent && req.method === "POST" && !trustedCli(req, url)) {
+        return json({ error: resource.startsWith("threads/") && req.headers.get("x-pr-cockpit-cli") === "1"
+          ? "loopback CLI request required" : "trusted CLI request required" }, 403);
       }
-      return handleAgentCacheRun(parts[3]!, parts[4]!, parts[5]!, parts[7]!, runtime);
-    }
-    const trustedCliHost = /^(?:127\.0\.0\.1|\[::1\])(?::\d+)?$/.test(req.headers.get("host") ?? url.host);
-    if (
-      req.method === "POST" &&
-      parts.length === 7 &&
-      parts[0] === "api" &&
-      parts[1] === "agent" &&
-      parts[2] === "pr" &&
-      parts[6] === "actions-lease"
-    ) {
-      if (!trustedCliHost || req.headers.get("x-pr-cockpit-cli") !== "1") {
-        return json({ error: "trusted CLI request required" }, 403);
+      if (req.method === "POST") {
+        if (resource === "review-handoff") return handleReviewHandoff(repoName, num, req, runtime, agent);
+        if (resource === "merging") return handleMergingMark(repoName, num, req, agent);
+        if (agent) {
+          if (resource === "actions-lease") return handleActionsLease(repoName, num, runtime);
+          if (resource === "mutations") return handleAgentMutation(repoName, num, req);
+          if (resource.startsWith("runs/")) return handleAgentCacheRun(repoName, num, resource.split("/")[1]!, runtime);
+          if (resource.startsWith("threads/")) return handleResolveReviewThread(repoName, num, resource.slice(8), runtime, req);
+        } else {
+          if (resource === "merge-approval") return handleMergeApproval(repoName, num, req);
+          if (resource === "merge-method") return handleMergeMethod(repoName, num, req);
+        }
       }
-      return handleActionsLease(parts[3]!, parts[4]!, parts[5]!, runtime);
-    }
-    if (
-      req.method === "POST" &&
-      parts.length === 7 &&
-      parts[0] === "api" &&
-      parts[1] === "agent" &&
-      parts[2] === "pr" &&
-      parts[6] === "mutations"
-    ) {
-      if (!trustedCliHost || req.headers.get("x-pr-cockpit-cli") !== "1") {
-        return json({ error: "trusted CLI request required" }, 403);
+      if (req.method === "GET" && agent) {
+        switch (resource) {
+          case "": return handleAgentPr(repoName, num, url, runtime);
+          case "diff": return handleAgentPrDiff(repoName, num, url);
+          case "jobs": return handleAgentPrJobs(repoName, num, url);
+          case "logs": return handleAgentPrLogs(repoName, num, url);
+          case "file": return handleAgentPrFile(repoName, num, url);
+        }
+      } else if (req.method === "GET") {
+        switch (resource) {
+          case "": return handlePrDetail(repoName, num, runtime, false, url.searchParams.get("fresh") === "1", url.searchParams.get("prefetch") === "1", url.searchParams.get("view") !== "0");
+          case "media": return handlePrMedia(repoName, num);
+          case "diff": return handlePrDiff(repoName, num, url);
+          case "generated-files": return handlePrGeneratedFiles(repoName, num, url);
+          case "commit-stats": return handlePrCommitStats(repoName, num, url, req.signal);
+          case "pending-review": return handlePendingReview(repoName, num, req, runtime);
+          case "actions": return handleActions(repoName, num, url, runtime);
+          case "actions/commits": return handleActionCommits(repoName, num, url);
+          case "actions/graph": return handleActionGraphs(repoName, num, url, runtime);
+          case "conflicts": return handlePrConflicts(repoName, num);
+          case "conflict-merge": return handlePrConflictMerge(repoName, num, runtime);
+          case "checkout": return handleCheckout(repoName, num, url);
+        }
+        if (resource.startsWith("actions/jobs/")) return handleActionLog(repoName, num, resource.split("/")[2]!, url, runtime);
       }
-      return handleAgentMutation(parts[3]!, parts[4]!, parts[5]!, req);
-    }
-    if (
-      req.method === "POST" &&
-      parts.length === 7 &&
-      parts[0] === "api" &&
-      parts[1] === "agent" &&
-      parts[2] === "pr" &&
-      parts[6] === "review-handoff"
-    ) {
-      if (!trustedCliHost || req.headers.get("x-pr-cockpit-cli") !== "1") {
-        return json({ error: "trusted CLI request required" }, 403);
-      }
-      return handleReviewHandoff(parts[3]!, parts[4]!, parts[5]!, req, runtime, true);
-    }
-    if (
-      req.method === "POST" &&
-      parts.length === 7 &&
-      parts[0] === "api" &&
-      parts[1] === "agent" &&
-      parts[2] === "pr" &&
-      parts[6] === "merging"
-    ) {
-      if (!trustedCliHost || req.headers.get("x-pr-cockpit-cli") !== "1") {
-        return json({ error: "trusted CLI request required" }, 403);
-      }
-      return handleMergingMark(parts[3]!, parts[4]!, parts[5]!, req, true);
-    }
-    if (
-      req.method === "POST" &&
-      parts.length === 8 &&
-      parts[0] === "api" &&
-      parts[1] === "agent" &&
-      parts[2] === "pr" &&
-      parts[6] === "threads"
-    ) {
-      if (!trustedCliHost) return json({ error: "loopback CLI request required" }, 403);
-      if (req.headers.get("x-pr-cockpit-cli") !== "1") return json({ error: "trusted CLI request required" }, 403);
-      return handleResolveReviewThread(parts[3]!, parts[4]!, parts[5]!, parts[7]!, runtime, req);
-    }
-    if (
-      req.method === "GET" &&
-      parts.length === 6 &&
-      parts[0] === "api" &&
-      parts[1] === "agent" &&
-      parts[2] === "pr"
-    ) {
-      return handleAgentPr(parts[3]!, parts[4]!, parts[5]!, url, runtime);
-    }
-    if (req.method === "POST" && parts.length === 6 && parts[0] === "api" && parts[1] === "pr" && parts[5] === "merge-approval") {
-      return handleMergeApproval(parts[2]!, parts[3]!, parts[4]!, req);
-    }
-    if (req.method === "POST" && parts.length === 6 && parts[0] === "api" && parts[1] === "pr" && parts[5] === "review-handoff") {
-      return handleReviewHandoff(parts[2]!, parts[3]!, parts[4]!, req, runtime, false);
-    }
-    if (req.method === "POST" && parts.length === 6 && parts[0] === "api" && parts[1] === "pr" && parts[5] === "merging") {
-      return handleMergingMark(parts[2]!, parts[3]!, parts[4]!, req, false);
-    }
-    if (req.method === "POST" && parts.length === 6 && parts[0] === "api" && parts[1] === "pr" && parts[5] === "merge-method") {
-      const repoName = `${parts[2]!}/${parts[3]!}`;
-      const num = Number(parts[4]!);
-      if (!Number.isInteger(num)) return json({ error: "bad PR number" }, 400);
-      let body: unknown;
-      try {
-        body = await req.json();
-      } catch {
-        return json({ error: "invalid JSON body" }, 400);
-      }
-      const method = body && typeof body === "object" && "method" in body ? body.method : null;
-      if (!isMergeMethod(method)) return json({ error: "method must be merge, squash, or rebase" }, 400);
-      try {
-        const baseRef = currentBaseRef(repoName, num);
-        setMergeMethodPreference(repoName, baseRef, method);
-        return json({ method, source: "explicit", baseRef });
-      } catch (err) {
-        return json({ error: String(err) }, 409);
-      }
-    }
-    if (req.method === "GET" && parts.length === 6 && parts[0] === "api" && parts[1] === "pr" && parts[5] === "checkout") {
-      const repoName = `${parts[2]!}/${parts[3]!}`;
-      const num = Number(parts[4]!);
-      if (!Number.isInteger(num)) return json({ error: "bad PR number" }, 400);
-      const headSha = cachedPrSnapshot(repoName, num)?.row.head_sha;
-      if (!headSha || !FULL_SHA_RE.test(headSha)) return json({ error: `no known PR head commit for ${repoName}#${num}` }, 404);
-      try {
-        const checkout = await materializePrWorktree(repoName, num, headSha);
-        return json(await checkoutTargetFor(checkout, url.searchParams.get("file")));
-      } catch (err) {
-        if (err instanceof CheckoutTargetError) return json({ error: err.message }, err.status);
-        if (err instanceof MirrorFetchError) return mirrorErrorResponse(repoName, err);
-        return json({ error: err instanceof Error ? err.message : String(err) }, 502);
-      }
-    }
-    if (req.method === "GET" && parts.length === 5 && parts[0] === "api" && parts[1] === "pr") {
-      return handlePrDetail(parts[2]!, parts[3]!, parts[4]!, runtime, false, url.searchParams.get("fresh") === "1", url.searchParams.get("prefetch") === "1", url.searchParams.get("view") !== "0");
     }
 
     const staticFile = Bun.file(`static${url.pathname === "/" ? "/index.html" : url.pathname}`);
@@ -4947,6 +4771,10 @@ export function buildFetchHandler(port: number, dependencyOverrides: Partial<Htt
       status = response.status;
       return response;
     } catch (error) {
+      if (error instanceof GitLabError) {
+        status = error.status;
+        return json({ error: error.message }, status);
+      }
       if (!(error instanceof GithubRequestError)) throw error;
       console.error("GitHub request failed:", error);
       const response = githubErrorResponse(error, undefined, {

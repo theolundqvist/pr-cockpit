@@ -1,7 +1,7 @@
 import { expect, test } from "bun:test";
 import { refreshCachedPrDetail } from "./cachedPrDetail.ts";
 import { db, getCachedPrDetail, upsertCachedPrDetail } from "./db.ts";
-import type { PrDetail } from "./github.ts";
+import type { PrDetail } from "./review.ts";
 import { setRendererInvalidationPublisher, type RendererInvalidation } from "./rendererInvalidation.ts";
 
 test("an untracked refresh publishes before the Actions catalog and honours the event scope", async () => {

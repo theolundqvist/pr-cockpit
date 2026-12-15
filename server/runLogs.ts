@@ -1,4 +1,5 @@
 import { gzip, gunzip } from "node:zlib";
+import { isGitLab } from "../shared/repository.ts";
 import { promisify } from "node:util";
 import {
   RUN_JOB_LOG_FORMAT_VERSION,
@@ -26,21 +27,21 @@ import {
   type RunJobRow,
   type WorkflowRunRow,
 } from "./db.ts";
+import type { RunJob, RunJobStep, WorkflowRun } from "./review.ts";
 import {
-  GithubRequestError,
-  fetchActionWorkflows,
-  fetchCheckRunAnnotations,
-  type CheckRunAnnotation,
   fetchFileContents,
-  repositoryReadQuota,
   fetchJobLog,
   fetchRunJobs,
   fetchRecentWorkflowRuns,
   fetchWorkflowRuns,
   fetchWorkflowRun,
-  type RunJob,
-  type RunJobStep,
-  type WorkflowRun,
+} from "./providers.ts";
+import {
+  GithubRequestError,
+  fetchActionWorkflows,
+  fetchCheckRunAnnotations,
+  type CheckRunAnnotation,
+  repositoryReadQuota,
   fetchWorkflowRunsForWorkflow,
 } from "./github.ts";
 import { fileFromMirror, type MirrorFileResult } from "./mirror.ts";
@@ -132,6 +133,7 @@ const liveFetchers: ActionsFetchers = {
   fetchRunJobs,
   fetchJobLog,
   restRemaining: async (repo) => {
+    if (isGitLab(repo)) return null;
     const quota = await repositoryReadQuota(repo, "core");
     return quota?.blockedUntil && Date.parse(quota.blockedUntil) > Date.now() ? 0 : quota?.remaining ?? null;
   },
@@ -176,7 +178,6 @@ function pullRequestNumber(value: unknown): number | null {
   return null;
 }
 function compactRun(run: WorkflowRun): CompactRun {
-
   return {
     id: run.id,
     attempt: run.run_attempt ?? 1,
@@ -353,6 +354,7 @@ function workflowGraphsForRuns(
   runs: WorkflowRunRow[],
   fetchers: WorkflowGraphFetchers,
 ): Promise<WorkflowGraph[]> {
+  if (isGitLab(repo)) return Promise.resolve([]);
   return workflowGraphs(repo, headSha, workflowPaths(runs), async (path) => {
     const local = await localWorkflowSource(repo, headSha, path, fetchers.fileFromMirror);
     if (local.status === "ok" || local.status === "not-found") return localSourceContent(path, local);
@@ -486,7 +488,7 @@ export async function refreshRecentActions(
   runFetcher: typeof fetchRecentWorkflowRuns = fetchRecentWorkflowRuns,
   workflowFetcher: typeof fetchActionWorkflows = fetchActionWorkflows,
 ): Promise<number> {
-  const [runsResult, workflowsResult] = await Promise.allSettled([runFetcher(repo), workflowFetcher(repo)]);
+  const [runsResult, workflowsResult] = await Promise.allSettled([runFetcher(repo), isGitLab(repo) ? [] : workflowFetcher(repo)]);
   let changed = 0;
   if (runsResult.status === "fulfilled") {
     for (const raw of runsResult.value) {
@@ -599,7 +601,7 @@ async function reconcileRun(repo: string, run: CompactRun, fetchers: ActionsFetc
   const jobs = (await fetchers.fetchRunJobs(repo, run.id, run.status === "completed" ? run.attempt : undefined))
     .map((job) => compactJob(job, run));
   for (const job of jobs) storeJob(repo, job);
-  markWorkflowRunJobsFetched(repo, run.id, run.attempt);
+  markWorkflowRunJobsFetched(repo, run.id, run.attempt, isGitLab(repo) ? jobs.map((job) => job.id) : undefined);
   if (!(await fetchLogs(repo, jobs, fetchers, background))) return false;
   if (run.status === "completed") markWorkflowRunReconciled(repo, run.id, run.attempt);
   return true;
@@ -661,6 +663,9 @@ export async function cacheActionsRun(
   const mergeRun = mergeSha !== null && run.headSha === mergeSha;
   if (mergeRun) {
     storeRun(repo, null, run);
+  } else if (isGitLab(repo)) {
+    if (run.headSha !== headSha) return "ownership-mismatch";
+    storeRun(repo, number, run);
   } else {
     if (
       !run.headBranch
@@ -809,7 +814,7 @@ export async function cacheGithubActionsForCommit(
     const jobs = (await catalogRequest(() => fetchers.fetchRunJobs(repo, run.id, run.status === "completed" ? run.attempt : undefined)))
       .map((job) => compactJob(job, run));
     for (const job of jobs) storeJob(repo, job);
-    markWorkflowRunJobsFetched(repo, run.id, run.attempt);
+    markWorkflowRunJobsFetched(repo, run.id, run.attempt, isGitLab(repo) ? jobs.map((job) => job.id) : undefined);
   });
   if (currentHead) markActionsLeaseBootstrapped(repo, number, headSha);
 }
@@ -853,7 +858,7 @@ export async function cacheRepoActionsRunJobs(
     run.status === "completed" ? run.run_attempt : undefined,
   );
   for (const job of jobs) storeJob(run.repo, compactJob(job, compact));
-  markWorkflowRunJobsFetched(run.repo, run.run_id, run.run_attempt);
+  markWorkflowRunJobsFetched(run.repo, run.run_id, run.run_attempt, isGitLab(run.repo) ? jobs.map((job) => job.id) : undefined);
   return true;
 }
 
@@ -1010,7 +1015,7 @@ export async function agentJobLogs(
   }
   await forEachWithConcurrency(logs.entries, AGENT_ANNOTATION_CONCURRENCY, async (entry) => {
     try {
-      entry.annotations = await fetchers.fetchCheckRunAnnotations(repo, entry.job.job_id);
+      if (!isGitLab(repo)) entry.annotations = await fetchers.fetchCheckRunAnnotations(repo, entry.job.job_id);
     } catch (error) {
       entry.annotations = reconciliationError(error);
     }

@@ -1,3 +1,4 @@
+import { validRepo } from "../shared/repository.ts";
 import { access } from "node:fs/promises";
 import { join } from "node:path";
 
@@ -44,6 +45,11 @@ function git(root: string, args: string[]): Promise<string | null> {
 
 export async function originRepo(root: string): Promise<string | null> {
   const url = await git(root, ["remote", "get-url", "origin"]);
+  const remote = url?.trim().match(/^(?:https?:\/\/|ssh:\/\/git@|git@)([^/:]+)[:/](.+?)(?:\.git)?$/);
+  if (remote && remote[1] !== "github.com") {
+    const key = `${remote[1]}/${remote[2]}`;
+    return remote[1] === (Bun.env.COCKPIT_GITLAB_HOST || "gitlab.com") && validRepo(key) ? key : null;
+  }
   const match = url?.trim().match(/[:/]([^/]+\/[^/]+?)(?:\.git)?$/);
   return match?.[1] ?? null;
 }
@@ -72,7 +78,7 @@ function conventionalRepoRoots(matchRepos: Set<string>): string[] {
 
   const roots = new Set<string>();
   for (const repo of matchRepos) {
-    const name = repo.split("/")[1];
+    const name = repo.split("/").at(-1);
     if (!name) continue;
     for (const parent of ["Documents", "Developer", "Code", "Projects", "src"]) roots.add(join(home, parent, name));
   }

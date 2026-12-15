@@ -38,10 +38,12 @@ function protocolAction(url) {
   }
   if (parsed.hostname === "main") return parsed.pathname === "" && !parsed.search ? { type: "focus-main" } : null;
   if (parsed.hostname !== "pr" || (parsed.search && !COMMENT_QUERY_RE.test(parsed.search))) return null;
-  const match = parsed.pathname.match(/^\/([^/]+)\/([^/]+)\/([^/]+)$/);
+  const match = parsed.pathname.match(/^\/([^/]+)\/(.+)\/([^/]+)$/);
   if (!match) return null;
   const [, owner, repo, number] = match;
-  return PR_REF_PART_RE.test(owner) && PR_REF_PART_RE.test(repo) && PR_NUMBER_RE.test(number)
+  const parts = repo.split("/");
+  if (parts.length > 1 && (!/^[a-z0-9.-]+\.[a-z0-9-]+$/.test(owner) || owner === "github.com")) return null;
+  return PR_REF_PART_RE.test(owner) && parts.every((part) => PR_REF_PART_RE.test(part)) && PR_NUMBER_RE.test(number)
     ? { type: "open-pr", owner, repo, number, comment: parsed.search ? parsed.search.slice("?comment=".length) : null, tab: null }
     : null;
 }

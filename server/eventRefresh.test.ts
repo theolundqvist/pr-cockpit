@@ -1,6 +1,6 @@
 import { expect, mock, test } from "bun:test";
 import { createEventRefreshThrottle, createPollRequester } from "./eventRefresh.ts";
-import type { PrDetailScope } from "./github.ts";
+import type { PrDetailScope } from "./review.ts";
 
 test("coalesces repeated event refreshes for one PR", async () => {
   const schedule = createEventRefreshThrottle(20);
