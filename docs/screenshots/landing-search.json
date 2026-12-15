@@ -1,55 +1,75 @@
 {
-  "source": "Screen Recording 2026-08-21 at 21.42.07.mov",
-  "capture": "manual macOS screen recording of the installed PR Cockpit app",
+  "source": "server/mockData/rust-lang-rust",
+  "capturedAt": "2026-08-21T14:02:37.671Z",
   "repo": "rust-lang/rust",
   "pr": 160859,
   "prTitle": "`core::num::f16b` Rust's 16bit Brain Float",
-  "sourceVideo": {
-    "width": 3440,
-    "height": 1440,
-    "durationSeconds": 7.88
+  "query": "brain",
+  "capture": "Built PR Cockpit renderer in Chromium, isolated snapshot server, standalone palette and PR routes. Window controls, cursor and desktop composited over the opening wallpaper from the original recording.",
+  "fixtureAugmentation": "Original f16b diagram added only to the local demonstration. Other search results include fixture rows.",
+  "paletteWindow": {
+    "width": 680,
+    "height": 422
   },
-  "crop": {
-    "width": 1476,
-    "height": 1138,
-    "x": 985,
-    "y": 91,
-    "windowEdgePaddingPixels": 100.5,
-    "note": "one fixed crop preserves the complete recording with equal source-pixel padding between the app window and every crop edge"
+  "mainWindow": {
+    "width": 1236,
+    "height": 908
   },
-  "trim": {
-    "pixelsPerSide": 50,
-    "appliedTo": "the 1280x986 encode",
-    "note": "tightens the wallpaper margin around the app window to 24px left and right and drops the white band along the top edge"
+  "frameCues": {
+    "palette": 9,
+    "typing": 32,
+    "conversation": 59,
+    "files": 122
   },
   "encode": {
-    "width": 1180,
-    "height": 886,
+    "width": 1600,
+    "height": 1200,
     "frameRate": 30,
-    "durationSeconds": 4.966,
+    "frames": 149,
+    "playbackRate": 0.7,
     "colorSpace": "bt709",
-    "mp4Crf": 18,
-    "webmCrf": 24,
-    "note": "re-encoded from the 1280x986 h264 master to apply the trim; crf lowered so the second generation does not add visible loss"
+    "mp4Crf": 15,
+    "webmCrf": 18
   },
   "video": {
     "path": "docs/screenshots/landing-search.webm",
     "codec": "vp9",
-    "bytes": 293323
+    "bytes": 607855
   },
   "fallback": {
     "path": "docs/screenshots/landing-search.mp4",
     "codec": "h264",
-    "bytes": 519101
+    "bytes": 575605
   },
   "poster": {
     "path": "docs/screenshots/landing-search-poster.png",
-    "scene": "search palette before typing at 0.5 seconds",
-    "bytes": 363228
+    "scene": "Palette before typing",
+    "bytes": 217944
   },
   "paletteImage": {
     "path": "docs/screenshots/landing-search-palette.png",
-    "scene": "standalone Electron palette with word query over the desktop",
-    "bytes": 577662
+    "scene": "One matching pull request",
+    "bytes": 183200
+  },
+  "detailImage": {
+    "path": "docs/screenshots/landing-search-detail.png",
+    "scene": "Conversation with the demo illustration",
+    "bytes": 710486
+  },
+  "readme": {
+    "path": ".github/review.webp",
+    "bytes": 4162680,
+    "still": {
+      "path": ".github/review-still.webp",
+      "bytes": 101914
+    },
+    "theme": "dark",
+    "durationMs": 12600,
+    "flow": [
+      "Search for brain",
+      "Open the conversation",
+      "Expand the illustration",
+      "Open Files and scroll to compiler/rustc_abi/src/lib.rs:1422"
+    ]
   }
 }

@@ -2,56 +2,56 @@
   "assets": [
     {
       "path": "docs/screenshots/landing-inbox.png",
-      "width": 1200,
-      "height": 900,
+      "width": 1800,
+      "height": 1350,
       "theme": "light",
       "treatment": "bare app window, radius and shadow applied by the page",
-      "source": ".scratch/landing-real/inbox-light.png",
-      "scenario": "microsoft/vscode frozen inbox"
+      "source": "server/mockData/microsoft-vscode",
+      "scenario": "microsoft/vscode frozen review queue"
     },
     {
       "path": "docs/screenshots/landing-editor.png",
-      "width": 1200,
-      "height": 900,
+      "width": 1800,
+      "height": 1350,
       "theme": "light",
       "treatment": "bare app window, radius and shadow applied by the page",
-      "source": ".scratch/landing-real/editing-light.png",
-      "scenario": "microsoft/vscode#331804 editor at changed line 192"
+      "source": "server/mockData/microsoft-vscode",
+      "scenario": "microsoft/vscode#331804 inline edit at the resources guard"
     },
     {
       "path": "docs/screenshots/landing-agent-prompt.png",
-      "width": 1200,
-      "height": 900,
+      "width": 1800,
+      "height": 1350,
       "theme": "light",
       "treatment": "bare app window, radius and shadow applied by the page",
-      "source": ".scratch/landing-agent/1200x900/light/detail-agent-prompt.png",
-      "scenario": "fixture/cockpit#101 actual p prompt"
+      "source": "server/mockData/microsoft-vscode",
+      "scenario": "microsoft/vscode#331804 unsent agent prompt for a regression test"
     },
     {
       "path": "docs/screenshots/landing-file-history.png",
-      "width": 1200,
-      "height": 900,
+      "width": 1800,
+      "height": 1350,
       "theme": "light",
       "treatment": "bare app window, radius and shadow applied by the page",
-      "source": ".scratch/landing-real/history-light.png",
-      "scenario": "microsoft/vscode#331804 file history"
+      "source": "server/mockData/microsoft-vscode",
+      "scenario": "microsoft/vscode#331804 file history, selecting #321044"
     },
     {
       "path": "docs/screenshots/landing-revert-menu.png",
-      "width": 1200,
-      "height": 900,
+      "width": 1728,
+      "height": 1296,
       "theme": "light",
       "treatment": "bare app window, radius and shadow applied by the page",
-      "source": ".scratch/landing-real/revert-menu-light.png",
-      "scenario": "microsoft/vscode#331771 clean unified hunk context menu"
+      "source": "server/mockData/microsoft-vscode",
+      "scenario": "microsoft/vscode#331771 context menu on an added line"
     },
     {
       "path": "docs/screenshots/landing-hide-tests-cockpit.png",
       "width": 1742,
       "height": 1486,
       "theme": "light",
-      "treatment": "screen recording frame, macOS wallpaper included",
-      "source": "last frame of docs/screenshots/landing-hide-tests.mp4, itself encoded from ~/Downloads/diff-hide-tests.mov; README only, the page plays the video instead",
+      "treatment": "PR Cockpit renderer on the same desktop as the search demo",
+      "source": "graphql/graphql-js#4692, public six-file patch at e6c4488ef45f8681a1b741eef711ecae50957aa3 replayed offline",
       "scenario": "graphql/graphql-js#4692 with all 5 regression-test diffs folded and DeferStreamDirectiveLabelRule.ts expanded"
     },
     {
@@ -59,8 +59,8 @@
       "width": 1742,
       "height": 1486,
       "theme": "light",
-      "treatment": "screen recording frame, macOS wallpaper included",
-      "source": "first frame of the same recording; poster for the hide-tests video",
+      "treatment": "PR Cockpit renderer on the same desktop as the search demo",
+      "source": "graphql/graphql-js#4692, public six-file patch at e6c4488ef45f8681a1b741eef711ecae50957aa3 replayed offline",
       "scenario": "graphql/graphql-js#4692 before x, all 6 files expanded"
     },
     {
@@ -68,9 +68,9 @@
       "width": 1742,
       "height": 1486,
       "theme": "light",
-      "treatment": "screen recording, uncropped",
-      "source": "~/Downloads/diff-hide-tests.mov, h264 crf 20 and vp9 crf 30 siblings, tpad clone hold on the folded state, 3.93s, no audio",
-      "scenario": "pressing x on graphql/graphql-js#4692 folds all 5 regression-test diffs"
+      "treatment": "PR Cockpit renderer on the same desktop as the search demo",
+      "source": "graphql/graphql-js#4692, public six-file patch at e6c4488ef45f8681a1b741eef711ecae50957aa3 replayed offline",
+      "scenario": "Press x at frame 31 of 118 (30 fps, H.264 and VP9) to fold the five test diffs"
     },
     {
       "path": "docs/screenshots/landing-hide-tests-github.png",
@@ -78,8 +78,17 @@
       "height": 900,
       "theme": "light",
       "treatment": "raw GitHub screenshot on white",
-      "source": "live capture at 1200x900 viewport, deviceScaleFactor 2, app header and consent chrome removed, downscaled to 1200x900; README only, the page shows the Cockpit video alone",
+      "source": "Public GitHub files view, captured at 2x and downscaled",
       "scenario": "real GitHub graphql/graphql-js#4692 files view"
+    },
+    {
+      "path": "docs/screenshots/justshowme-gh-img.png",
+      "width": 2400,
+      "height": 1350,
+      "theme": "dark",
+      "treatment": "Original diagram and app screenshot",
+      "source": "server/mockData/rust-lang-rust",
+      "scenario": "rust-lang/rust#160859: from the new float size to an illustration in the PR description"
     }
   ]
 }

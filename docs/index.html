@@ -13,13 +13,13 @@
   <meta property="og:site_name" content="PR Cockpit">
   <meta property="og:url" content="https://prcockpit.com/">
   <meta property="og:title" content="GitHub PRs at local speed.">
-  <meta property="og:image" content="https://prcockpit.com/og.png?v=20260823">
+  <meta property="og:image" content="https://prcockpit.com/og.png?v=41acefa23627">
   <meta property="og:image:width" content="1200">
   <meta property="og:image:height" content="630">
-  <meta property="og:image:alt" content="Benchmark card showing PR Cockpit opening a pull request in 0.020 s against GitHub at 1.42 s and Cursor Origin at 1.17 s, under the tagline GitHub PRs at local speed">
+  <meta property="og:image:alt" content="PR Cockpit displaying an illustrated Rust change beside the median PR open times: 20 ms in PR Cockpit, 1.42 s on GitHub and 1.17 s in Cursor Origin.">
   <meta name="twitter:card" content="summary_large_image">
   <meta name="twitter:title" content="GitHub PRs at local speed.">
-  <meta name="twitter:image" content="https://prcockpit.com/og.png?v=20260823">
+  <meta name="twitter:image" content="https://prcockpit.com/og.png?v=41acefa23627">
   <script type="application/ld+json">
   {
     "@context": "https://schema.org",
@@ -33,7 +33,7 @@
     "license": "https://github.com/theolundqvist/pr-cockpit/blob/main/LICENSE",
     "isAccessibleForFree": true,
     "offers": { "@type": "Offer", "price": "0", "priceCurrency": "USD" },
-    "screenshot": "https://prcockpit.com/screenshots/landing-inbox.png?v=bfd46ec27807",
+    "screenshot": "https://prcockpit.com/screenshots/landing-inbox.png?v=a0381872f828",
     "description": "A keyboard-first macOS and Linux app for GitHub pull request review. Pull requests, diffs, threads, checks, and images are kept in a local SQLite cache that GitHub webhooks refresh, so reviews and coding agents read them without waiting on github.com.",
     "author": { "@type": "Person", "name": "Theodor Lundqvist", "url": "https://github.com/theolundqvist" }
   }
@@ -1300,9 +1300,9 @@
           </div>
         </div>
         <div class="video-mat">
-          <video id="search-demo-video" class="demo-video" data-demo-rate="0.7" poster="screenshots/landing-search-poster.png?v=20260823-crop" width="1180" height="886" muted playsinline loop aria-label="Screen recording of PR Cockpit: Option-Command-K opens pull request search over the review queue, typing narrows the results to one pull request, and Enter opens its full detail from the local cache.">
-            <source src="screenshots/landing-search.webm?v=20260824" type="video/webm" />
-            <source src="screenshots/landing-search.mp4?v=20260824" type="video/mp4" />
+          <video id="search-demo-video" class="demo-video" data-demo-rate="0.7" poster="screenshots/landing-search-poster.png?v=dac668d976d8" width="1600" height="1200" preload="none" muted playsinline loop aria-label="PR Cockpit demo: search for brain, open rust-lang/rust#160859, then switch from the illustrated description to the Rust diff. The f16b diagram was added for this demo.">
+            <source src="screenshots/landing-search.webm?v=974987e07d6a" type="video/webm" />
+            <source src="screenshots/landing-search.mp4?v=6d8d6f0b5c4a" type="video/mp4" />
           </video>
         </div>
         <div class="search-demo-decision"><h3>Everything needed to decide.</h3><p>Failing checks with logs, merge conflicts, open threads, review state — one screen, painted from the local cache.</p></div>
@@ -1320,8 +1320,8 @@
     <section class="section-rule">
       <div class="wrap section queue-layout">
         <div class="shot-shell queue-shot">
-          <button class="shot-button" type="button" data-lightbox="screenshots/landing-inbox.png?v=bfd46ec27807" aria-label="Open review queue screenshot">
-            <img src="screenshots/landing-inbox.png?v=bfd46ec27807" alt="Review queue sorting open pull requests into ready to merge, your move, and waiting lanes" width="1200" height="900" loading="lazy">
+          <button class="shot-button" type="button" data-lightbox="screenshots/landing-inbox.png?v=a0381872f828" aria-label="Open review queue screenshot">
+            <img src="screenshots/landing-inbox.png?v=a0381872f828" alt="VS Code review queue with one pull request ready to merge and fourteen waiting" width="1800" height="1350" loading="lazy">
           </button>
         </div>
         <div>
@@ -1340,9 +1340,9 @@
           </div>
         </div>
         <div class="video-mat">
-          <video id="hide-tests-video" class="demo-video" poster="screenshots/landing-hide-tests-poster.png?v=20260823" width="1742" height="1486" muted playsinline loop aria-label="Screen recording of PR Cockpit on graphql/graphql-js#4692: pressing x folds all five regression-test diffs closed, leaving the one-line DeferStreamDirectiveLabelRule.ts change on screen.">
-            <source src="screenshots/landing-hide-tests.webm?v=20260823" type="video/webm" />
-            <source src="screenshots/landing-hide-tests.mp4?v=20260823" type="video/mp4" />
+          <video id="hide-tests-video" class="demo-video" poster="screenshots/landing-hide-tests-poster.png?v=9b8a04aebf29" width="1742" height="1486" preload="none" muted playsinline loop aria-label="PR Cockpit on graphql/graphql-js#4692: pressing x folds all five regression-test diffs, leaving the one-line DeferStreamDirectiveLabelRule.ts change on screen.">
+            <source src="screenshots/landing-hide-tests.webm?v=51ebc43f3287" type="video/webm" />
+            <source src="screenshots/landing-hide-tests.mp4?v=820fffd36456" type="video/mp4" />
           </video>
         </div>
       </div>
@@ -1359,29 +1359,29 @@
           <div class="showcase-stage" tabindex="0" aria-label="Review action carousel">
             <div class="showcase-panel is-active" id="showcase-panel-agent" role="tabpanel" aria-labelledby="showcase-tab-agent">
               <div class="shot-shell showcase-shot">
-                <button class="shot-button" type="button" data-lightbox="screenshots/landing-agent-prompt.png?v=7a7e3c1cc74f" aria-label="Open agent prompt screenshot">
-                  <img src="screenshots/landing-agent-prompt.png?v=7a7e3c1cc74f" alt="Prompt an agent dialog opened with p on a pull request" width="1200" height="900" loading="lazy">
+                <button class="shot-button" type="button" data-lightbox="screenshots/landing-agent-prompt.png?v=4b046d014891" aria-label="Open agent prompt screenshot">
+                  <img src="screenshots/landing-agent-prompt.png?v=4b046d014891" alt="Agent prompt asking for a regression test on a VS Code pull request" width="1800" height="1350" loading="lazy">
                 </button>
               </div>
             </div>
             <div class="showcase-panel is-next" id="showcase-panel-editor" role="tabpanel" aria-labelledby="showcase-tab-editor" aria-hidden="true" inert>
               <div class="shot-shell showcase-shot">
-                <button class="shot-button" type="button" data-lightbox="screenshots/landing-editor.png?v=eaaf87d56ad5" aria-label="Open inline editor screenshot">
-                  <img src="screenshots/landing-editor.png?v=eaaf87d56ad5" alt="Full-file editor opened at a changed line of a pull request file, ready to commit back to the PR" width="1200" height="900" loading="lazy">
+                <button class="shot-button" type="button" data-lightbox="screenshots/landing-editor.png?v=975f8cce8e63" aria-label="Open inline editor screenshot">
+                  <img src="screenshots/landing-editor.png?v=975f8cce8e63" alt="Adding a check for an empty resources array in the full-file editor" width="1800" height="1350" loading="lazy">
                 </button>
               </div>
             </div>
             <div class="showcase-panel" id="showcase-panel-revert" role="tabpanel" aria-labelledby="showcase-tab-revert" aria-hidden="true" inert>
               <div class="shot-shell showcase-shot">
-                <button class="shot-button" type="button" data-lightbox="screenshots/landing-revert-menu.png?v=d4c5c92223aa" aria-label="Open revert hunk context menu screenshot">
-                  <img src="screenshots/landing-revert-menu.png?v=d4c5c92223aa" alt="Right-click context menu on a unified diff hunk offering Revert hunk" width="1200" height="900" loading="lazy">
+                <button class="shot-button" type="button" data-lightbox="screenshots/landing-revert-menu.png?v=aac83ef608ba" aria-label="Open the diff context menu screenshot">
+                  <img src="screenshots/landing-revert-menu.png?v=aac83ef608ba" alt="Right-click menu on a changed line offering Edit here, Revert change and Revert file" width="1728" height="1296" loading="lazy">
                 </button>
               </div>
             </div>
             <div class="showcase-panel is-prev" id="showcase-panel-history" role="tabpanel" aria-labelledby="showcase-tab-history" aria-hidden="true" inert>
               <div class="shot-shell showcase-shot">
-                <button class="shot-button" type="button" data-lightbox="screenshots/landing-file-history.png?v=c7d941dcf275" aria-label="Open file history screenshot">
-                  <img src="screenshots/landing-file-history.png?v=c7d941dcf275" alt="File history view listing earlier commits with the selected commit's diff" width="1200" height="900" loading="lazy">
+                <button class="shot-button" type="button" data-lightbox="screenshots/landing-file-history.png?v=ec83aa9e0a29" aria-label="Open file history screenshot">
+                  <img src="screenshots/landing-file-history.png?v=ec83aa9e0a29" alt="File history with an earlier VS Code commit selected and its diff alongside" width="1800" height="1350" loading="lazy">
                 </button>
               </div>
             </div>
@@ -1392,7 +1392,7 @@
             <div class="showcase-tabs" role="tablist" aria-label="Review actions">
               <button class="showcase-tab" id="showcase-tab-agent" type="button" role="tab" aria-selected="true" aria-controls="showcase-panel-agent"><kbd>p</kbd>Agent</button>
               <button class="showcase-tab" id="showcase-tab-editor" type="button" role="tab" aria-selected="false" tabindex="-1" aria-controls="showcase-panel-editor"><kbd>e</kbd>Edit</button>
-              <button class="showcase-tab" id="showcase-tab-revert" type="button" role="tab" aria-selected="false" tabindex="-1" aria-controls="showcase-panel-revert">Revert hunk</button>
+              <button class="showcase-tab" id="showcase-tab-revert" type="button" role="tab" aria-selected="false" tabindex="-1" aria-controls="showcase-panel-revert">Revert change</button>
               <button class="showcase-tab" id="showcase-tab-history" type="button" role="tab" aria-selected="false" tabindex="-1" aria-controls="showcase-panel-history"><kbd>h</kbd>History</button>
             </div>
           </div>
@@ -1578,11 +1578,11 @@
           </div>
           <div class="visual-pr-media">
             <div class="shot-shell">
-              <button class="shot-button" type="button" data-lightbox="screenshots/justshowme-gh-img.png" aria-label="Open JustShowMe and gh-img pairing slide">
-                <img src="screenshots/justshowme-gh-img.png" alt="A code change becomes a focused JustShowMe story, then gh-img places it inline in a pull request for review" width="1600" height="900" loading="lazy">
+              <button class="shot-button" type="button" data-lightbox="screenshots/justshowme-gh-img.png?v=0abececdf2a1" aria-label="Open JustShowMe and gh-img pairing slide">
+                <img src="screenshots/justshowme-gh-img.png?v=0abececdf2a1" alt="The Rust size change illustrated as a 16-bit layout, then shown inline in the demo pull request" width="2400" height="1350" loading="lazy">
               </button>
             </div>
-            <p class="media-caption">Made with JustShowMe · placed in the PR by gh-img</p>
+            <p class="media-caption">The f16b diagram was added for this demo.</p>
           </div>
         </div>
       </div>

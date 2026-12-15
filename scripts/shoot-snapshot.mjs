@@ -9,7 +9,7 @@ import { chromium } from "playwright";
 const ROOT = resolve(import.meta.dirname, "..");
 const THEMES = ["light", "dark"];
 // The landing review-queue frame is captured narrow enough that the quick-actions sidecar reflows below the fold.
-const QUEUE_VIEWPORT = { width: 1000, height: 750 };
+const QUEUE_VIEWPORT = { width: 976, height: 732 };
 // The landing revert frame is cropped around the context menu so the menu spans about a quarter
 // of the frame width and the surrounding unified hunk stays visible.
 const REVERT_MENU_WIDTH_SHARE = 0.25;
@@ -219,6 +219,7 @@ function scenariosFor(snapshot, roles, profile, viewport) {
     {
       name: "editing",
       route: `#/pr/${repo}/${roles.editing.number}/files`,
+      viewport: profile === "landing" ? { width: 1176, height: 882 } : null,
       ready: ".files-layout .diff",
       interact: async (page) => {
         await openFile(page, roles.editing.path);
@@ -235,11 +236,12 @@ function scenariosFor(snapshot, roles, profile, viewport) {
         await changedLine.waitFor();
         await changedLine.click();
         await page.keyboard.press("End");
-        await page.keyboard.type(" /* reviewed here */");
-        await page.waitForFunction(
-          ({ label, expected }) => document.querySelector(`[aria-label="${CSS.escape(label)}"]`)?.textContent?.includes(expected),
-          { label: `Edit ${roles.editing.path}`, expected: "reviewed here" },
-        );
+        await page.keyboard.press("Enter");
+        const guard = "|| extensionGalleryManifest.resources.length === 0";
+        await page.keyboard.type(guard);
+        await page.keyboard.press("Home");
+        await page.keyboard.press("Shift+End");
+        await editor.locator(".cm-line").filter({ hasText: guard }).waitFor();
         await positionFiles(page);
       },
       verify: (page) => verifyAligned(page, ".tree-pane", ".diff-pane", ".files-toolbar"),
@@ -248,6 +250,14 @@ function scenariosFor(snapshot, roles, profile, viewport) {
       name: "history",
       route: `#/pr/${repo}/${roles.history.number}/history/${encodeURIComponent(roles.history.path)}`,
       ready: ".fh-view .fh-row",
+      viewport: profile === "landing" ? { width: 1100, height: 825 } : null,
+      interact: async (page) => {
+        if (profile !== "landing") return;
+        const revision = `#${snapshot.history.commits[0].prNumber}`;
+        await page.locator(".fh-row").filter({ hasText: revision }).click();
+        await page.locator(".fh-detail-title").getByText(revision, { exact: true }).waitFor();
+        await page.locator(".fh-detail .diff .file").first().waitFor();
+      },
       verify: (page) => verifyAligned(page, ".fh-rail", ".fh-detail"),
     },
     {
@@ -265,13 +275,26 @@ function scenariosFor(snapshot, roles, profile, viewport) {
   if (profile === "landing") {
     scenarios.push(
       {
+        name: "agent-prompt",
+        route: `#/pr/${repo}/${roles.editing.number}`,
+        ready: ".page .detail",
+        viewport: { width: 936, height: 702 },
+        interact: async (page) => {
+          await page.keyboard.press("p");
+          await page.getByPlaceholder("What should change?").fill(
+            "Check capabilities.extensionQuery too. Add a regression test for an empty resources array.",
+          );
+        },
+      },
+      {
         name: "hide-tests",
         route: `#/pr/${repo}/${roles.hideTests.number}/files`,
         ready: ".files-layout .diff",
         viewport: { width: viewport.width, height: viewport.height + HIDE_TESTS_TOPBAR_HEIGHT },
         interact: async (page) => {
-          await page.getByRole("button", { name: /hide \d+ test files/ }).click();
-          await page.getByRole("button", { name: /show \d+ test files/ }).waitFor();
+          await page.getByRole("button", { name: /All files/ }).waitFor();
+          await page.keyboard.press("x");
+          await page.getByRole("button", { name: /Hide tests\/generated/ }).waitFor();
           await positionFiles(page);
         },
         verify: (page) => verifyAligned(page, ".tree-pane", ".diff-pane", ".files-toolbar"),
@@ -287,25 +310,21 @@ function scenariosFor(snapshot, roles, profile, viewport) {
         interact: async (page) => {
           await openFile(page, revertPath);
           await positionFiles(page);
-          const cleanHunk = fileBlock(page, revertPath)
-            .locator("[data-hunk-index]")
-            .filter({ hasNot: page.locator(".thread, .review-thread") })
-            .first();
-          await cleanHunk.waitFor();
-          await cleanHunk.click({ button: "right" });
-          await page.getByRole("menuitem", { name: "Revert hunk" }).waitFor();
+          const change = fileBlock(page, revertPath).locator(".line.add[data-new-line]").first();
+          await change.click({ button: "right" });
+          await page.getByRole("menuitem", { name: "Revert change" }).hover();
         },
         verify: async (page) => {
-          await page.locator(".edit-context-menu").evaluate((menu) => {
+          await page.getByRole("menuitem", { name: "Revert change" }).evaluate((item) => {
             const pointer = document.createElement("div");
-            const rect = menu.getBoundingClientRect();
+            const rect = item.getBoundingClientRect();
             pointer.setAttribute("aria-hidden", "true");
             pointer.dataset.capturePointer = "";
             pointer.innerHTML = '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 28 34" width="28" height="34"><path d="M2 1.5v25l6.2-5.8 4.6 10.8 5-2.2-4.6-10.6h8.6z" fill="#111" stroke="#fff" stroke-width="2" stroke-linejoin="round"/></svg>';
             Object.assign(pointer.style, {
               position: "fixed",
-              left: `${Math.max(8, rect.left - 12)}px`,
-              top: `${rect.bottom + 4}px`,
+              left: `${rect.left + rect.width / 2}px`,
+              top: `${rect.top + rect.height / 2}px`,
               width: "28px",
               height: "34px",
               zIndex: "2147483647",
@@ -319,8 +338,8 @@ function scenariosFor(snapshot, roles, profile, viewport) {
           ]);
           if (!menu) throw new Error("context menu not visible");
           if (!pointer) throw new Error("capture pointer not visible");
-          const expectedX = Math.max(8, menu.x - 12);
-          const expectedY = menu.y + menu.height + 4;
+          const expectedX = menu.x + menu.width / 2;
+          const expectedY = menu.y + menu.height / 2;
           if (Math.abs(pointer.x - expectedX) > 2 || Math.abs(pointer.y - expectedY) > 2) {
             throw new Error(`capture pointer moved away from the menu: menu=${JSON.stringify(menu)} pointer=${JSON.stringify(pointer)}`);
           }
@@ -352,7 +371,8 @@ async function main() {
   const snapshot = JSON.parse(await readFile(join(snapshotDir, "snapshot.json"), "utf8"));
   const roles = requireRoles(snapshot);
   const assets = loadAssets(snapshotDir, snapshot);
-  const scenarios = scenariosFor(snapshot, roles, options.profile, viewport).filter((scenario) => scenario.name.includes(options.filter));
+  const filters = options.filter.split(",");
+  const scenarios = scenariosFor(snapshot, roles, options.profile, viewport).filter((scenario) => filters.some((filter) => scenario.name.includes(filter)));
   const outDir = resolve(ROOT, options.out);
   const dataDir = await mkdtemp(join(tmpdir(), "pr-cockpit-snapshot-"));
   const port = await availablePort();
@@ -381,6 +401,7 @@ async function main() {
       headers: { "content-type": "application/json" },
       body: JSON.stringify({
         hide_sidebar: true,
+        hide_tests_default: false,
         theme: "system",
         font_ui: "default",
         font_code: "default",

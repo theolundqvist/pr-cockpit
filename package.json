@@ -6,7 +6,7 @@
     "start": "scripts/cockpit",
     "check:worktree-runtime": "bun scripts/check-worktree-runtime.ts",
     "check:release": "bun scripts/check-release.ts",
-    "screenshots:landing": "cd ui && bun --bun run build && cd .. && bun scripts/shoot-snapshot.mjs --snapshot server/mockData/microsoft-vscode --out .scratch/landing-real --viewport 1600x1200 --theme light --profile landing && bun scripts/shoot-views.mjs --out .scratch/landing-agent --filter detail-agent-prompt --sizes 1200x900 --theme light && bun scripts/frame-landing-assets.mjs"
+    "screenshots:landing": "cd ui && bun --bun run build && cd .. && bun scripts/shoot-snapshot.mjs --snapshot server/mockData/microsoft-vscode --out .scratch/landing-real --viewport 1140x855 --theme light --profile landing --filter inbox,editing,agent-prompt,history,revert-menu && bun scripts/frame-landing-assets.mjs"
   },
   "devDependencies": {
     "@types/bun": "1.4.3",
