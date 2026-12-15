@@ -1,6 +1,42 @@
 {
   "assets": [
     {
+      "path": "docs/screenshots/landing-queue.webm",
+      "width": 1440,
+      "height": 1062,
+      "theme": "light",
+      "treatment": "Offline desktop capture, 290 frames at 30 fps, VP9 and H.264",
+      "source": "server/mockData/microsoft-vscode and rust-lang/rust#160859",
+      "scenario": "Switch to manual groups, choose VS Code, hide drafts and search for chat"
+    },
+    {
+      "path": "docs/screenshots/landing-actions.webm",
+      "width": 1440,
+      "height": 1042,
+      "theme": "light",
+      "treatment": "Offline desktop capture, 272 frames at 30 fps, VP9 and H.264",
+      "source": "https://github.com/graphql/graphql-js/actions/runs/49197924747/job/151348292043",
+      "scenario": "Filter failed runs and inspect the captured lint log. The second attempt runs only in the mock server."
+    },
+    {
+      "path": "docs/screenshots/landing-editing.webm",
+      "width": 1440,
+      "height": 1054,
+      "theme": "light",
+      "treatment": "Offline desktop capture, 268 frames at 30 fps, VP9 and H.264",
+      "source": "server/mockData/microsoft-vscode",
+      "scenario": "microsoft/vscode#331804: edit the resources guard, review the patch and select Commit to PR. The request is intercepted locally."
+    },
+    {
+      "path": "docs/screenshots/landing-analytics.webm",
+      "width": 1440,
+      "height": 1146,
+      "theme": "light",
+      "treatment": "Offline desktop capture, 338 frames at 30 fps, VP9 and H.264",
+      "source": "graphql/graphql-js merges into 17.x.x as of 2026-12-15T00:00:00Z",
+      "scenario": "30 days of merges, author heatmap, PR drill-down, daily and cumulative charts"
+    },
+    {
       "path": "docs/screenshots/landing-inbox.png",
       "width": 1800,
       "height": 1350,

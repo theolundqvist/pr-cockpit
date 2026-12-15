@@ -490,151 +490,40 @@
     }
 
 
-    .queue-layout {
+    .workflow {
       display: grid;
-      grid-template-columns: minmax(0, 1.05fr) minmax(0, 0.95fr);
-      gap: 40px;
+      grid-template-columns: minmax(0, 1fr) minmax(0, 2fr);
+      gap: clamp(36px, 5vw, 80px);
       align-items: center;
     }
 
-
-
-    .showcase {
-      max-width: 1080px;
-      margin-inline: auto;
+    .workflow.reverse {
+      grid-template-columns: minmax(0, 2fr) minmax(0, 1fr);
     }
 
-    .showcase-stage {
-      position: relative;
-      height: auto;
-      aspect-ratio: 1.65;
-      overflow: hidden;
-      touch-action: pan-y;
+    .workflow.reverse .video-mat {
+      grid-area: 1 / 1;
     }
 
-    .showcase-panel {
-      position: absolute;
-      top: 20px;
-      left: 50%;
-      width: min(72%, 820px);
-      translate: -50% 0;
-      opacity: 0;
-      transform: scale(0.78);
-      transition: transform 380ms cubic-bezier(0.22, 1, 0.36, 1), opacity 260ms ease;
-      pointer-events: none;
+    .workflow .section-title {
+      text-wrap: balance;
     }
 
-    .showcase-panel.is-active {
-      z-index: 2;
-      opacity: 1;
-      transform: translateX(0) scale(1);
-      pointer-events: auto;
-    }
-
-    .showcase-panel.is-prev {
-      z-index: 1;
-      opacity: 0.58;
-      transform: translateX(-98%) scale(0.86);
-    }
-
-    .showcase-panel.is-next {
-      z-index: 1;
-      opacity: 0.58;
-      transform: translateX(98%) scale(0.86);
-    }
-
-    .showcase-controls {
-      display: flex;
-      align-items: center;
-      justify-content: center;
-      margin-top: 14px;
-    }
-
-    .showcase-tabs {
-      display: flex;
-      flex-wrap: wrap;
-      justify-content: center;
-      gap: 7px;
-    }
-
-    .showcase-tab {
-      display: inline-flex;
-      align-items: center;
-      gap: 6px;
-      min-height: 31px;
-      padding: 0 10px;
-      border: 1px solid var(--border);
-      border-radius: 999px;
-      background: transparent;
-      color: var(--text-faint);
-      font-size: 11px;
-      font-weight: 600;
-      cursor: pointer;
-    }
-
-    .showcase-tab[aria-selected="true"] {
-      border-color: color-mix(in srgb, var(--green) 45%, var(--border));
-      background: var(--green-soft);
-      color: var(--text);
-    }
-
-    .showcase-arrow {
-      position: absolute;
-      z-index: 3;
-      top: 50%;
+    .review-tools {
       display: grid;
-      width: 38px;
-      height: 38px;
-      padding: 0;
-      place-items: center;
-      border: 1px solid var(--border-strong);
-      border-radius: 50%;
-      background: color-mix(in srgb, var(--panel) 88%, transparent);
-      color: var(--text);
-      cursor: pointer;
-      transform: translateY(-50%);
-      backdrop-filter: blur(10px);
+      grid-template-columns: repeat(3, minmax(0, 1fr));
+      gap: 24px;
+      margin-top: 40px;
     }
 
-    .showcase-arrow[data-showcase-prev] {
-      left: 5%;
+    .review-tools figure {
+      margin: 0;
     }
 
-    .showcase-arrow[data-showcase-next] {
-      right: 5%;
-    }
-
-    .showcase-tab:hover,
-    .showcase-arrow:hover {
-      border-color: var(--text-dim);
-      color: var(--text);
-    }
-
-    .showcase-tab:focus-visible,
-    .showcase-arrow:focus-visible,
-    .showcase-stage:focus-visible {
-      outline: 2px solid var(--green);
-      outline-offset: 3px;
-    }
-
-    .showcase-steps {
-      display: grid;
-      gap: 10px;
-      margin: 22px 0 0;
-      padding: 0;
-      list-style: none;
+    .review-tools figcaption {
+      margin-top: 16px;
       color: var(--text-dim);
-      font-family: var(--mono);
-      font-size: 13px;
-    }
-
-    .showcase-steps li {
-      display: flex;
-      gap: 10px;
-    }
-
-    .showcase-steps .step-index {
-      color: var(--text-faint);
+      text-align: center;
     }
 
 
@@ -1055,7 +944,8 @@
       }
 
       .section-intro,
-      .queue-layout,
+      .workflow,
+      .workflow.reverse,
       .agents-panel,
       .install-card {
         grid-template-columns: 1fr;
@@ -1086,8 +976,8 @@
         padding: 28px;
       }
 
-      .showcase-panel {
-        width: min(78%, 760px);
+      .workflow.reverse .video-mat {
+        grid-area: auto;
       }
     }
 
@@ -1107,34 +997,10 @@
         grid-template-columns: 1fr;
       }
 
-      .showcase-stage {
-        aspect-ratio: 1.35;
-      }
-
-      .showcase-panel {
-        top: 12px;
-        width: 85%;
-      }
-
-      .showcase-panel.is-prev {
-        transform: translateX(-94%) scale(0.86);
-      }
-
-      .showcase-panel.is-next {
-        transform: translateX(94%) scale(0.86);
-      }
-
-      .showcase-arrow {
-        width: 34px;
-        height: 34px;
-      }
-
-      .showcase-arrow[data-showcase-prev] {
-        left: 2px;
-      }
-
-      .showcase-arrow[data-showcase-next] {
-        right: 2px;
+      .review-tools {
+        grid-template-columns: 1fr;
+        gap: 32px;
+        margin-top: 28px;
       }
 
 
@@ -1209,6 +1075,24 @@
     /* Search-to-PR demo */
     .search-demo-intro { margin-bottom: 56px; }
     .video-mat { width: min(100%, 920px); margin-inline: auto; }
+    .demo-controls { display: flex; justify-content: flex-end; gap: 18px; margin-top: 4px; }
+    .demo-controls button {
+      display: inline-flex;
+      align-items: center;
+      gap: 7px;
+      min-height: 36px;
+      padding: 0 2px;
+      border: 0;
+      color: var(--text-dim);
+      background: none;
+      font-size: 13px;
+      cursor: pointer;
+    }
+    .demo-controls button:hover { color: var(--green); }
+    .demo-controls button:focus-visible { outline: 2px solid var(--green); outline-offset: 3px; }
+    .demo-toggle::before { content: ""; border: solid transparent; border-width: 5px 0 5px 8px; border-left-color: currentColor; }
+    .demo-toggle.playing::before { width: 3px; height: 10px; border: 0 solid currentColor; border-inline-width: 2px; }
+    .demo-expand::before { content: ""; width: 12px; height: 9px; border: 1.5px solid currentColor; border-radius: 2px; }
     .demo-video { display: block; width: 100%; height: auto; border-radius: var(--shot-radius); background: #f9f9f7; box-shadow: 0 10px 36px rgba(0, 10, 30, 0.35); }
     .search-demo-decision { display: grid; grid-template-columns: 0.8fr 1.2fr; gap: 40px; align-items: start; width: min(100%, 920px); margin: 30px auto 0; }
     .search-demo-decision h3 { margin: 0; font-size: clamp(25px, 3.2vw, 38px); letter-spacing: -0.04em; line-height: 1.04; }
@@ -1300,7 +1184,7 @@
           </div>
         </div>
         <div class="video-mat">
-          <video id="search-demo-video" class="demo-video" data-demo-rate="0.7" poster="screenshots/landing-search-poster.png?v=dac668d976d8" width="1600" height="1200" preload="none" muted playsinline loop aria-label="PR Cockpit demo: search for brain, open rust-lang/rust#160859, then switch from the illustrated description to the Rust diff. The f16b diagram was added for this demo.">
+          <video id="search-demo-video" class="demo-video" data-demo-rate="0.7" poster="screenshots/landing-search-poster.png?v=dac668d976d8" width="1600" height="1200" preload="none" muted playsinline loop controls aria-label="PR Cockpit demo: search for brain, open rust-lang/rust#160859, then switch from the illustrated description to the Rust diff. The f16b diagram was added for this demo.">
             <source src="screenshots/landing-search.webm?v=974987e07d6a" type="video/webm" />
             <source src="screenshots/landing-search.mp4?v=6d8d6f0b5c4a" type="video/mp4" />
           </video>
@@ -1309,24 +1193,62 @@
       </div>
     </section>
 
-    <section class="section-rule">
-      <div class="wrap section">
-        <h2 class="section-title">Webhook-aware. Locally cached.</h2>
-        <p class="section-lede">Webhook markers trigger targeted GitHub refreshes, then WebSocket invalidations reload the open PR or queue from the refreshed local cache. Your own comments, reviews, and merges paint locally as pending while GitHub confirmation follows.</p>
-        <a class="cache-more" href="#how-it-works">See the full read/write loop ↓</a>
+    <section class="section-rule" id="queue" aria-labelledby="queue-title">
+      <div class="wrap section workflow reverse">
+        <div>
+          <h2 class="section-title" id="queue-title">Group PRs your way.</h2>
+          <p class="section-lede">Start with review status or make your own groups. Filter by repository, author or draft status, then press <kbd>/</kbd> to search what’s left.</p>
+        </div>
+        <div class="video-mat">
+          <video class="demo-video" poster="screenshots/landing-queue-poster.webp?v=e5e72796769b" width="1440" height="1062" preload="none" muted playsinline loop controls aria-label="Switch to manual groups, choose microsoft/vscode, hide drafts and search for chat to narrow the queue to two PRs.">
+            <source src="screenshots/landing-queue.webm?v=7a23eb87d787" type="video/webm">
+            <source src="screenshots/landing-queue.mp4?v=7d0c59252f9b" type="video/mp4">
+          </video>
+        </div>
       </div>
     </section>
 
-    <section class="section-rule">
-      <div class="wrap section queue-layout">
-        <div class="shot-shell queue-shot">
-          <button class="shot-button" type="button" data-lightbox="screenshots/landing-inbox.png?v=a0381872f828" aria-label="Open review queue screenshot">
-            <img src="screenshots/landing-inbox.png?v=a0381872f828" alt="VS Code review queue with one pull request ready to merge and fourteen waiting" width="1800" height="1350" loading="lazy">
-          </button>
-        </div>
+    <section class="section-rule" id="github-actions" aria-labelledby="actions-title">
+      <div class="wrap section workflow">
         <div>
-          <h2 class="section-title">Three lanes. Zero triage.</h2>
-          <p class="section-lede">Ready to merge, your move, waiting — every open PR sorted by what needs you.</p>
+          <h2 class="section-title" id="actions-title">Rerun just the failed jobs.</h2>
+          <p class="section-lede">Filter GitHub Actions by status. Open a failed run to see the failing step and its log, then retry it without leaving Cockpit.</p>
+        </div>
+        <div class="video-mat">
+          <video class="demo-video" poster="screenshots/landing-actions-poster.webp?v=07ddc34be7b7" width="1440" height="1042" preload="none" muted playsinline loop controls aria-label="Filter failed GraphQL workflows, inspect the ESLint errors and start a second attempt for failed jobs in the demo.">
+            <source src="screenshots/landing-actions.webm?v=2c022ce56d4e" type="video/webm">
+            <source src="screenshots/landing-actions.mp4?v=ba8673bf4289" type="video/mp4">
+          </video>
+        </div>
+      </div>
+    </section>
+
+    <section class="section-rule" id="inline-editing" aria-labelledby="editing-title">
+      <div class="wrap section workflow reverse">
+        <div>
+          <h2 class="section-title" id="editing-title">Edit from the diff.</h2>
+          <p class="section-lede">Right-click a line to edit the full file. Review your change and commit it directly to the PR without switching branches locally.</p>
+        </div>
+        <div class="video-mat">
+          <video class="demo-video" poster="screenshots/landing-editing-poster.webp?v=81d5eac38a15" width="1440" height="1054" preload="none" muted playsinline loop controls aria-label="Choose Edit here in a VS Code diff, add an empty-array check, review the added line and select Commit to PR in the demo.">
+            <source src="screenshots/landing-editing.webm?v=d207ae4a0bed" type="video/webm">
+            <source src="screenshots/landing-editing.mp4?v=62f6f14dd384" type="video/mp4">
+          </video>
+        </div>
+      </div>
+    </section>
+
+    <section class="section-rule" id="merge-analytics" aria-labelledby="analytics-title">
+      <div class="wrap section workflow">
+        <div>
+          <h2 class="section-title" id="analytics-title">See what merged.</h2>
+          <p class="section-lede">Compare daily and cumulative totals by author in merge analytics. Hover over a day in the heatmap to see the PRs behind the count.</p>
+        </div>
+        <div class="video-mat">
+          <video class="demo-video" poster="screenshots/landing-analytics-poster.webp?v=d372152ab6ac" width="1440" height="1146" preload="none" muted playsinline loop controls aria-label="Explore 30 days of GraphQL merges by nine authors, inspect five PRs merged on one day and compare daily and cumulative trends.">
+            <source src="screenshots/landing-analytics.webm?v=b1c0dfe78527" type="video/webm">
+            <source src="screenshots/landing-analytics.mp4?v=2da7db017388" type="video/mp4">
+          </video>
         </div>
       </div>
     </section>
@@ -1340,7 +1262,7 @@
           </div>
         </div>
         <div class="video-mat">
-          <video id="hide-tests-video" class="demo-video" poster="screenshots/landing-hide-tests-poster.png?v=9b8a04aebf29" width="1742" height="1486" preload="none" muted playsinline loop aria-label="PR Cockpit on graphql/graphql-js#4692: pressing x folds all five regression-test diffs, leaving the one-line DeferStreamDirectiveLabelRule.ts change on screen.">
+          <video id="hide-tests-video" class="demo-video" poster="screenshots/landing-hide-tests-poster.png?v=9b8a04aebf29" width="1742" height="1486" preload="none" muted playsinline loop controls aria-label="PR Cockpit on graphql/graphql-js#4692: pressing x folds all five regression-test diffs, leaving the one-line DeferStreamDirectiveLabelRule.ts change on screen.">
             <source src="screenshots/landing-hide-tests.webm?v=51ebc43f3287" type="video/webm" />
             <source src="screenshots/landing-hide-tests.mp4?v=820fffd36456" type="video/mp4" />
           </video>
@@ -1350,53 +1272,35 @@
 
     <section class="section-rule" id="review-actions">
       <div class="wrap section">
-        <div class="section-intro">
-          <div>
-            <h2 class="section-title">One key from review to change.</h2>
-          </div>
+        <h2 class="section-title">More ways to review.</h2>
+        <div class="review-tools">
+          <figure>
+            <button class="shot-shell shot-button" type="button" data-lightbox="screenshots/landing-file-history.png?v=ec83aa9e0a29" aria-label="Open file history screenshot">
+              <img src="screenshots/landing-file-history.png?v=ec83aa9e0a29" alt="File history with an earlier VS Code commit selected and its diff alongside" width="1800" height="1350" loading="lazy">
+            </button>
+            <figcaption>Trace a file’s history</figcaption>
+          </figure>
+          <figure>
+            <button class="shot-shell shot-button" type="button" data-lightbox="screenshots/landing-revert-menu.png?v=aac83ef608ba" aria-label="Open the diff context menu screenshot">
+              <img src="screenshots/landing-revert-menu.png?v=aac83ef608ba" alt="Right-click menu on a changed line offering Edit here, Revert change and Revert file" width="1728" height="1296" loading="lazy">
+            </button>
+            <figcaption>Revert one change</figcaption>
+          </figure>
+          <figure>
+            <button class="shot-shell shot-button" type="button" data-lightbox="screenshots/landing-agent-prompt.png?v=4b046d014891" aria-label="Open agent prompt screenshot">
+              <img src="screenshots/landing-agent-prompt.png?v=4b046d014891" alt="Agent prompt asking for a regression test on a VS Code pull request" width="1800" height="1350" loading="lazy">
+            </button>
+            <figcaption>Ask an agent for a fix</figcaption>
+          </figure>
         </div>
-        <div class="showcase">
-          <div class="showcase-stage" tabindex="0" aria-label="Review action carousel">
-            <div class="showcase-panel is-active" id="showcase-panel-agent" role="tabpanel" aria-labelledby="showcase-tab-agent">
-              <div class="shot-shell showcase-shot">
-                <button class="shot-button" type="button" data-lightbox="screenshots/landing-agent-prompt.png?v=4b046d014891" aria-label="Open agent prompt screenshot">
-                  <img src="screenshots/landing-agent-prompt.png?v=4b046d014891" alt="Agent prompt asking for a regression test on a VS Code pull request" width="1800" height="1350" loading="lazy">
-                </button>
-              </div>
-            </div>
-            <div class="showcase-panel is-next" id="showcase-panel-editor" role="tabpanel" aria-labelledby="showcase-tab-editor" aria-hidden="true" inert>
-              <div class="shot-shell showcase-shot">
-                <button class="shot-button" type="button" data-lightbox="screenshots/landing-editor.png?v=975f8cce8e63" aria-label="Open inline editor screenshot">
-                  <img src="screenshots/landing-editor.png?v=975f8cce8e63" alt="Adding a check for an empty resources array in the full-file editor" width="1800" height="1350" loading="lazy">
-                </button>
-              </div>
-            </div>
-            <div class="showcase-panel" id="showcase-panel-revert" role="tabpanel" aria-labelledby="showcase-tab-revert" aria-hidden="true" inert>
-              <div class="shot-shell showcase-shot">
-                <button class="shot-button" type="button" data-lightbox="screenshots/landing-revert-menu.png?v=aac83ef608ba" aria-label="Open the diff context menu screenshot">
-                  <img src="screenshots/landing-revert-menu.png?v=aac83ef608ba" alt="Right-click menu on a changed line offering Edit here, Revert change and Revert file" width="1728" height="1296" loading="lazy">
-                </button>
-              </div>
-            </div>
-            <div class="showcase-panel is-prev" id="showcase-panel-history" role="tabpanel" aria-labelledby="showcase-tab-history" aria-hidden="true" inert>
-              <div class="shot-shell showcase-shot">
-                <button class="shot-button" type="button" data-lightbox="screenshots/landing-file-history.png?v=ec83aa9e0a29" aria-label="Open file history screenshot">
-                  <img src="screenshots/landing-file-history.png?v=ec83aa9e0a29" alt="File history with an earlier VS Code commit selected and its diff alongside" width="1800" height="1350" loading="lazy">
-                </button>
-              </div>
-            </div>
-            <button class="showcase-arrow" type="button" data-showcase-prev aria-label="Previous feature">←</button>
-            <button class="showcase-arrow" type="button" data-showcase-next aria-label="Next feature">→</button>
-          </div>
-          <div class="showcase-controls">
-            <div class="showcase-tabs" role="tablist" aria-label="Review actions">
-              <button class="showcase-tab" id="showcase-tab-agent" type="button" role="tab" aria-selected="true" aria-controls="showcase-panel-agent"><kbd>p</kbd>Agent</button>
-              <button class="showcase-tab" id="showcase-tab-editor" type="button" role="tab" aria-selected="false" tabindex="-1" aria-controls="showcase-panel-editor"><kbd>e</kbd>Edit</button>
-              <button class="showcase-tab" id="showcase-tab-revert" type="button" role="tab" aria-selected="false" tabindex="-1" aria-controls="showcase-panel-revert">Revert change</button>
-              <button class="showcase-tab" id="showcase-tab-history" type="button" role="tab" aria-selected="false" tabindex="-1" aria-controls="showcase-panel-history"><kbd>h</kbd>History</button>
-            </div>
-          </div>
-        </div>
+      </div>
+    </section>
+
+    <section class="section-rule">
+      <div class="wrap section">
+        <h2 class="section-title">Webhook-aware. Locally cached.</h2>
+        <p class="section-lede">Webhook markers trigger targeted GitHub refreshes, then WebSocket invalidations reload the open PR or queue from the refreshed local cache. Your own comments, reviews, and merges paint locally as pending while GitHub confirmation follows.</p>
+        <a class="cache-more" href="#how-it-works">See the full read/write loop ↓</a>
       </div>
     </section>
 
@@ -1593,6 +1497,10 @@
         <h2 class="section-title" id="faq-title">Frequently asked questions.</h2>
         <div class="faq-list">
           <details>
+            <summary>Are the demos real pull requests?</summary>
+            <p>They use offline snapshots of public Rust, VS Code and GraphQL projects. The demo edits and workflow retries don’t touch those repositories.</p>
+          </details>
+          <details>
             <summary>Does this replace GitHub?</summary>
             <p>No. Review in Cockpit; your changes go back to GitHub.</p>
           </details>
@@ -1751,51 +1659,6 @@
 
   </script>
   <script>
-    {
-      const showcase = document.querySelector(".showcase");
-      const showcaseStage = showcase.querySelector(".showcase-stage");
-      const showcaseTabs = [...showcase.querySelectorAll("[role=tab]")];
-      const showcasePanels = showcaseTabs.map((tab) => document.getElementById(tab.getAttribute("aria-controls")));
-      let showcaseIndex = 0;
-      const activateShowcase = (index, focusTab) => {
-        showcaseIndex = (index + showcaseTabs.length) % showcaseTabs.length;
-        showcaseTabs.forEach((tab, i) => {
-          const selected = i === showcaseIndex;
-          const distance = (i - showcaseIndex + showcaseTabs.length) % showcaseTabs.length;
-          tab.setAttribute("aria-selected", String(selected));
-          tab.tabIndex = selected ? 0 : -1;
-          showcasePanels[i].classList.toggle("is-active", selected);
-          showcasePanels[i].classList.toggle("is-next", distance === 1);
-          showcasePanels[i].classList.toggle("is-prev", distance === showcaseTabs.length - 1);
-          showcasePanels[i].setAttribute("aria-hidden", String(!selected));
-          showcasePanels[i].inert = !selected;
-        });
-        if (focusTab) showcaseTabs[showcaseIndex].focus();
-      };
-      showcaseTabs.forEach((tab, i) => tab.addEventListener("click", () => activateShowcase(i, false)));
-      showcase.querySelector("[data-showcase-prev]").addEventListener("click", () => activateShowcase(showcaseIndex - 1, false));
-      showcase.querySelector("[data-showcase-next]").addEventListener("click", () => activateShowcase(showcaseIndex + 1, false));
-      const handleShowcaseKey = (event) => {
-        if (event.currentTarget === showcaseStage && event.target !== showcaseStage) return;
-        const step = { ArrowLeft: -1, ArrowRight: 1 }[event.key];
-        if (step) {
-          event.preventDefault();
-          activateShowcase(showcaseIndex + step, event.currentTarget !== showcaseStage);
-        } else if (event.key === "Home" || event.key === "End") {
-          event.preventDefault();
-          activateShowcase(event.key === "Home" ? 0 : showcaseTabs.length - 1, event.currentTarget !== showcaseStage);
-        }
-      };
-      showcase.querySelector("[role=tablist]").addEventListener("keydown", handleShowcaseKey);
-      showcaseStage.addEventListener("keydown", handleShowcaseKey);
-      let showcaseTouchStart = 0;
-      showcaseStage.addEventListener("touchstart", (event) => { showcaseTouchStart = event.changedTouches[0].clientX; }, { passive: true });
-      showcaseStage.addEventListener("touchend", (event) => {
-        const distance = event.changedTouches[0].clientX - showcaseTouchStart;
-        if (Math.abs(distance) >= 40) activateShowcase(showcaseIndex + (distance < 0 ? 1 : -1), false);
-      }, { passive: true });
-      activateShowcase(0, false);
-    }
 
 
     const motionReduced = window.matchMedia("(prefers-reduced-motion: reduce)").matches;
@@ -1816,7 +1679,54 @@
       const rate = Number(video.dataset.demoRate || 1);
       video.defaultPlaybackRate = rate;
       video.playbackRate = rate;
-      if (!motionReduced) playOnceVisible(video, () => video.play().catch(() => {}), 0.65);
+      const controls = document.createElement("div");
+      controls.className = "demo-controls";
+      controls.setAttribute("role", "group");
+      controls.setAttribute("aria-label", video.closest("section").querySelector("h2").textContent);
+      const toggle = document.createElement("button");
+      toggle.className = "demo-toggle";
+      const updateToggle = () => {
+        toggle.textContent = video.paused ? "Play" : "Pause";
+        toggle.classList.toggle("playing", !video.paused);
+      };
+      let autoplay = !motionReduced;
+      const play = () => {
+        autoplay = false;
+        video.play().catch((error) => {
+          if (error.name === "AbortError" || error.name === "NotAllowedError") return;
+          video.controls = true;
+          controls.remove();
+        });
+      };
+      toggle.onclick = () => video.paused ? play() : video.pause();
+      video.addEventListener("play", updateToggle);
+      video.addEventListener("pause", updateToggle);
+      updateToggle();
+      controls.append(toggle);
+      if (document.fullscreenEnabled || video.webkitEnterFullscreen) {
+        const expand = document.createElement("button");
+        expand.className = "demo-expand";
+        expand.textContent = "Full screen";
+        expand.onclick = () => {
+          if (document.fullscreenEnabled) video.requestFullscreen();
+          else video.webkitEnterFullscreen();
+        };
+        video.onfullscreenchange = () => { video.controls = document.fullscreenElement === video; };
+        controls.append(expand);
+      }
+      video.after(controls);
+      video.controls = false;
+      const observer = new IntersectionObserver((entries) => {
+        for (const entry of entries) {
+          if (!entry.isIntersecting && !video.paused) {
+            video.pause();
+            autoplay = !motionReduced;
+          } else if (entry.intersectionRatio >= 0.5 && autoplay) {
+            play();
+          }
+        }
+      }, { threshold: [0, 0.5] });
+      observer.observe(video);
     });
 
     const cliFlowPlayer = document.querySelector("[data-cli-flow-player]");
