@@ -501,29 +501,12 @@
       grid-template-columns: minmax(0, 2fr) minmax(0, 1fr);
     }
 
-    .workflow.reverse .video-mat {
+    .workflow.reverse > :last-child {
       grid-area: 1 / 1;
     }
 
     .workflow .section-title {
       text-wrap: balance;
-    }
-
-    .review-tools {
-      display: grid;
-      grid-template-columns: repeat(3, minmax(0, 1fr));
-      gap: 24px;
-      margin-top: 40px;
-    }
-
-    .review-tools figure {
-      margin: 0;
-    }
-
-    .review-tools figcaption {
-      margin-top: 16px;
-      color: var(--text-dim);
-      text-align: center;
     }
 
 
@@ -895,8 +878,9 @@
     }
 
     dialog {
-      width: min(96vw, 1500px);
-      max-width: none;
+      max-width: calc(100vw - 24px);
+      max-height: none;
+      overflow: hidden;
       padding: 0;
       border: 1px solid var(--border-strong);
       border-radius: var(--shot-radius);
@@ -909,23 +893,39 @@
       backdrop-filter: blur(8px);
     }
 
-    .lightbox-close {
-      position: absolute;
-      z-index: 2;
-      top: 12px;
-      right: 12px;
-      width: 36px;
-      height: 36px;
-      border: 1px solid var(--border-strong);
-      border-radius: 8px;
-      background: rgba(17, 17, 16, 0.88);
+    .lightbox-controls {
+      display: flex;
+      justify-content: flex-end;
+      gap: 8px;
+      padding: 4px 8px;
+    }
+
+    .lightbox-controls button {
+      min-height: 40px;
+      padding: 0 10px;
+      border: 0;
+      background: transparent;
       color: var(--text);
       cursor: pointer;
     }
 
+    .lightbox-viewport {
+      max-height: calc(100dvh - 74px);
+      overflow: auto;
+      overscroll-behavior: contain;
+    }
+
     #lightbox-image {
-      width: 100%;
+      max-width: none;
+      cursor: zoom-out;
+    }
+
+    .lightbox-viewport.fit img#lightbox-image {
+      width: auto;
       height: auto;
+      max-width: calc(100vw - 26px);
+      max-height: calc(100dvh - 74px);
+      cursor: zoom-in;
     }
 
     @media (max-width: 1100px) {
@@ -976,7 +976,7 @@
         padding: 28px;
       }
 
-      .workflow.reverse .video-mat {
+      .workflow.reverse > :last-child {
         grid-area: auto;
       }
     }
@@ -996,13 +996,6 @@
       .benchmark-grid {
         grid-template-columns: 1fr;
       }
-
-      .review-tools {
-        grid-template-columns: 1fr;
-        gap: 32px;
-        margin-top: 28px;
-      }
-
 
       .section {
         padding: 52px 0;
@@ -1160,6 +1153,7 @@
 <body>
 
   <nav class="topbar" aria-label="Site">
+    <a href="#agents">Agents</a>
     <a href="#install">Install</a>
     <a href="https://github.com/theolundqvist/pr-cockpit">GitHub</a>
   </nav>
@@ -1197,12 +1191,12 @@
       <div class="wrap section workflow reverse">
         <div>
           <h2 class="section-title" id="queue-title">Group PRs your way.</h2>
-          <p class="section-lede">Start with review status or make your own groups. Filter by repository, author or draft status, then press <kbd>/</kbd> to search what’s left.</p>
+          <p class="section-lede">Group PRs by feature area or type. A title like <code>fix(router): …</code> lands under <strong>router</strong> in one view and <strong>Fixes</strong> in the other. Filter by repo, hide drafts or press <kbd>/</kbd> to search.</p>
         </div>
         <div class="video-mat">
-          <video class="demo-video" poster="screenshots/landing-queue-poster.webp?v=e5e72796769b" width="1440" height="1062" preload="none" muted playsinline loop controls aria-label="Switch to manual groups, choose microsoft/vscode, hide drafts and search for chat to narrow the queue to two PRs.">
-            <source src="screenshots/landing-queue.webm?v=7a23eb87d787" type="video/webm">
-            <source src="screenshots/landing-queue.mp4?v=7d0c59252f9b" type="video/mp4">
+          <video class="demo-video" poster="screenshots/landing-queue-poster.webp?v=6546d0a9564c" width="1440" height="1062" preload="none" muted playsinline loop controls aria-label="Group the same Angular and Vue PRs by feature area, then by feat and fix. Select Vue, hide drafts and search for react to leave two PRs.">
+            <source src="screenshots/landing-queue.webm?v=8e0323fb0cdd" type="video/webm">
+            <source src="screenshots/landing-queue.mp4?v=d84ff3ede41d" type="video/mp4">
           </video>
         </div>
       </div>
@@ -1211,8 +1205,8 @@
     <section class="section-rule" id="github-actions" aria-labelledby="actions-title">
       <div class="wrap section workflow">
         <div>
-          <h2 class="section-title" id="actions-title">Rerun just the failed jobs.</h2>
-          <p class="section-lede">Filter GitHub Actions by status. Open a failed run to see the failing step and its log, then retry it without leaving Cockpit.</p>
+          <h2 class="section-title" id="actions-title">See GitHub Actions instantly.</h2>
+          <p class="section-lede">Open cached workflow runs and logs right in Cockpit. Filter by status, jump to the line that failed and rerun just the failed jobs.</p>
         </div>
         <div class="video-mat">
           <video class="demo-video" poster="screenshots/landing-actions-poster.webp?v=07ddc34be7b7" width="1440" height="1042" preload="none" muted playsinline loop controls aria-label="Filter failed GraphQL workflows, inspect the ESLint errors and start a second attempt for failed jobs in the demo.">
@@ -1226,13 +1220,13 @@
     <section class="section-rule" id="inline-editing" aria-labelledby="editing-title">
       <div class="wrap section workflow reverse">
         <div>
-          <h2 class="section-title" id="editing-title">Edit from the diff.</h2>
-          <p class="section-lede">Right-click a line to edit the full file. Review your change and commit it directly to the PR without switching branches locally.</p>
+          <h2 class="section-title" id="editing-title">Revert one change or edit inline.</h2>
+          <p class="section-lede">Right-click a changed line to undo just that change or edit the file yourself. Review the patch and commit it directly to the PR.</p>
         </div>
         <div class="video-mat">
-          <video class="demo-video" poster="screenshots/landing-editing-poster.webp?v=81d5eac38a15" width="1440" height="1054" preload="none" muted playsinline loop controls aria-label="Choose Edit here in a VS Code diff, add an empty-array check, review the added line and select Commit to PR in the demo.">
-            <source src="screenshots/landing-editing.webm?v=d207ae4a0bed" type="video/webm">
-            <source src="screenshots/landing-editing.mp4?v=62f6f14dd384" type="video/mp4">
+          <video class="demo-video" poster="screenshots/landing-editing-poster.webp?v=0cccfc90fe2c" width="1440" height="1054" preload="none" muted playsinline loop controls aria-label="Preview reverting a VS Code change, discard the preview, then edit the same line to reject empty arrays and select Commit to PR in the demo.">
+            <source src="screenshots/landing-editing.webm?v=3575ee65c176" type="video/webm">
+            <source src="screenshots/landing-editing.mp4?v=95d03f596633" type="video/mp4">
           </video>
         </div>
       </div>
@@ -1253,6 +1247,19 @@
       </div>
     </section>
 
+    <section class="section-rule" id="agents" aria-labelledby="agents-title">
+      <div class="wrap section workflow reverse">
+        <div>
+          <h2 class="section-title" id="agents-title">Ask your agent for a fix.</h2>
+          <p class="section-lede">Press <kbd>p</kbd> on a PR to ask for a change, like a regression test for an empty array. For failing checks, send the logs straight to your agent. Review the next diff in Cockpit.</p>
+          <a class="cache-more" href="#cli-flow">How agents wait for reviews without polling ↓</a>
+        </div>
+        <button class="shot-shell shot-button" type="button" data-lightbox="screenshots/landing-agent-prompt.png?v=4b046d014891" aria-label="Enlarge the agent prompt">
+          <img src="screenshots/landing-agent-prompt.png?v=4b046d014891" alt="Prompt on a VS Code PR asking the agent to check capabilities.extensionQuery and test an empty resources array" width="1800" height="1350" loading="lazy">
+        </button>
+      </div>
+    </section>
+
 
     <section class="section-rule">
       <div class="wrap section">
@@ -1270,29 +1277,15 @@
       </div>
     </section>
 
-    <section class="section-rule" id="review-actions">
-      <div class="wrap section">
-        <h2 class="section-title">More ways to review.</h2>
-        <div class="review-tools">
-          <figure>
-            <button class="shot-shell shot-button" type="button" data-lightbox="screenshots/landing-file-history.png?v=ec83aa9e0a29" aria-label="Open file history screenshot">
-              <img src="screenshots/landing-file-history.png?v=ec83aa9e0a29" alt="File history with an earlier VS Code commit selected and its diff alongside" width="1800" height="1350" loading="lazy">
-            </button>
-            <figcaption>Trace a file’s history</figcaption>
-          </figure>
-          <figure>
-            <button class="shot-shell shot-button" type="button" data-lightbox="screenshots/landing-revert-menu.png?v=aac83ef608ba" aria-label="Open the diff context menu screenshot">
-              <img src="screenshots/landing-revert-menu.png?v=aac83ef608ba" alt="Right-click menu on a changed line offering Edit here, Revert change and Revert file" width="1728" height="1296" loading="lazy">
-            </button>
-            <figcaption>Revert one change</figcaption>
-          </figure>
-          <figure>
-            <button class="shot-shell shot-button" type="button" data-lightbox="screenshots/landing-agent-prompt.png?v=4b046d014891" aria-label="Open agent prompt screenshot">
-              <img src="screenshots/landing-agent-prompt.png?v=4b046d014891" alt="Agent prompt asking for a regression test on a VS Code pull request" width="1800" height="1350" loading="lazy">
-            </button>
-            <figcaption>Ask an agent for a fix</figcaption>
-          </figure>
+    <section class="section-rule" id="review-actions" aria-labelledby="history-title">
+      <div class="wrap section workflow">
+        <div>
+          <h2 class="section-title" id="history-title">Trace a file’s history.</h2>
+          <p class="section-lede">Open History from the diff. Pick an earlier commit to see what changed in that file without leaving the PR.</p>
         </div>
+        <button class="shot-shell shot-button" type="button" data-lightbox="screenshots/landing-file-history.png?v=ec83aa9e0a29" aria-label="Enlarge file history">
+          <img src="screenshots/landing-file-history.png?v=ec83aa9e0a29" alt="File history with an earlier VS Code commit selected and its diff alongside" width="1800" height="1350" loading="lazy">
+        </button>
       </div>
     </section>
 
@@ -1308,8 +1301,8 @@
       <div class="wrap section">
         <div class="section-intro cli-flow-intro">
           <div>
-            <h2 class="section-title">Local GitHub cache. Faster agents. Fewer tokens.</h2>
-            <p class="section-lede"><code>listen</code> waits for PR changes. No polling.</p>
+            <h2 class="section-title">Wake your agent when a review lands.</h2>
+            <p class="section-lede"><code>pr-cockpit listen</code> waits locally. When a reviewer comments, the agent gets the new feedback without repeatedly fetching the PR.</p>
           </div>
         </div>
         <p class="visually-hidden">An agent runs pr-cockpit listen. A GitHub webhook refreshes the local cache, then listen returns the change.</p>
@@ -1498,7 +1491,7 @@
         <div class="faq-list">
           <details>
             <summary>Are the demos real pull requests?</summary>
-            <p>They use offline snapshots of public Rust, VS Code and GraphQL projects. The demo edits and workflow retries don’t touch those repositories.</p>
+            <p>They use offline snapshots of public PRs from Rust, Angular, Vue, VS Code and GraphQL. The demo edits and workflow retries don’t touch those repositories.</p>
           </details>
           <details>
             <summary>Does this replace GitHub?</summary>
@@ -1538,8 +1531,13 @@
   </footer>
 
   <dialog id="lightbox" aria-label="Screenshot preview">
-    <button class="lightbox-close" type="button" aria-label="Close screenshot">×</button>
-    <img id="lightbox-image" alt="">
+    <div class="lightbox-controls">
+      <button class="lightbox-zoom" type="button">Fit to screen</button>
+      <button class="lightbox-close" type="button" aria-label="Close screenshot">Close</button>
+    </div>
+    <div class="lightbox-viewport" tabindex="0" autofocus role="region" aria-label="Screenshot">
+      <img id="lightbox-image" alt="">
+    </div>
   </dialog>
 
   <script src="stats.js?v=2026-11-05"></script>
@@ -1618,14 +1616,27 @@
       }
     }
 
+    const viewport = lightbox.querySelector(".lightbox-viewport");
+    const zoom = lightbox.querySelector(".lightbox-zoom");
+    function sizePreview(fit) {
+      viewport.classList.toggle("fit", fit);
+      zoom.textContent = fit ? "Actual size" : "Fit to screen";
+      viewport.scrollLeft = (viewport.scrollWidth - viewport.clientWidth) / 2;
+      viewport.scrollTop = (viewport.scrollHeight - viewport.clientHeight) / 2;
+    }
+    const toggleZoom = () => sizePreview(!viewport.classList.contains("fit"));
+    zoom.addEventListener("click", toggleZoom);
+    lightboxImage.addEventListener("click", toggleZoom);
+
     document.querySelectorAll("[data-lightbox]").forEach((button) => {
       button.addEventListener("click", () => {
         const sourceImage = button.querySelector("img");
         lightboxImage.src = button.dataset.lightbox;
         lightboxImage.alt = sourceImage.alt;
-        const lightboxWidth = sourceImage.naturalWidth || Number(sourceImage.getAttribute("width"));
-        lightbox.style.width = `min(96vw, ${lightboxWidth}px)`;
+        lightboxImage.width = sourceImage.getAttribute("width");
+        lightboxImage.height = sourceImage.getAttribute("height");
         lightbox.showModal();
+        sizePreview(false);
       });
     });
 

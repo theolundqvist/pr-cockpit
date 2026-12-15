@@ -2,7 +2,7 @@
 
 Review GitHub pull requests on macOS and Linux. **PRs open in about 20 ms** from the local cache, [versus 1.4 seconds on GitHub](docs/BENCHMARKS.md#open-a-pr) (median).
 
-[Install](#install) · [Keyboard shortcuts](REFERENCE.md#shortcuts) · [CLI](REFERENCE.md#cli) · [Website](https://prcockpit.com/)
+[Install](#install) · [Features](#features) · [Agents](#ask-an-agent-for-a-fix) · [Keyboard shortcuts](REFERENCE.md#shortcuts) · [CLI](REFERENCE.md#cli) · [Website](https://prcockpit.com/)
 
 <picture>
   <source media="(prefers-reduced-motion: reduce)" srcset=".github/review-still.webp">
@@ -23,25 +23,65 @@ curl -fsSL https://raw.githubusercontent.com/theolundqvist/pr-cockpit/main/scrip
 
 Connect GitHub and pick a repository. Press <kbd>j</kbd> to move down, <kbd>Enter</kbd> to open a PR, <kbd>d</kbd> for the diff and <kbd>x</kbd> to cycle file filters.
 
+## Features
+
+[Group and filter](#group-and-filter-prs) · [GitHub Actions](#github-actions) · [Revert or edit](#revert-one-change-or-edit-inline) · [Agents](#ask-an-agent-for-a-fix) · [History](#file-history) · [Merge analytics](#merge-analytics)
+
+### Group and filter PRs
+
+In **Filters**, switch **Grouping** between **Feature area** and **PR type**. A PR titled `fix(router): stop recognition and preloading after navigation abort` moves from **router** to **Fixes**. Press <kbd>/</kbd> to search within the filtered queue.
+
+<picture>
+  <source media="(prefers-reduced-motion: reduce)" srcset="docs/screenshots/landing-queue-poster.webp">
+  <img src=".github/queue.webp" alt="The same Vue and Angular PRs grouped by reactivity and router, then by features and fixes.">
+</picture>
+
+### GitHub Actions
+
+Open **Actions** to see cached runs and logs immediately. Filter by **Failed**, pick a run and jump to the failing step. You can rerun just the failed jobs.
+
+<picture>
+  <source media="(prefers-reduced-motion: reduce)" srcset="docs/screenshots/landing-actions-poster.webp">
+  <img src=".github/actions.webp" alt="Opening a failed GraphQL workflow, reading the ESLint errors and retrying the failed job.">
+</picture>
+
+### Revert one change or edit inline
+
+Right-click a changed line and choose **Revert change** to preview the reverse patch. Here we discard it and use **Edit here** instead. Review the new guard, then **Commit to PR**.
+
+<picture>
+  <source media="(prefers-reduced-motion: reduce)" srcset="docs/screenshots/landing-editing-poster.webp">
+  <img src=".github/editing.webp" alt="Previewing the removal of one change, then adding an empty-array check in the same diff.">
+</picture>
+
+### Ask an agent for a fix
+
+Press <kbd>p</kbd> on a PR to ask your agent for a change. For failing checks and merge conflicts, you can send the details directly from the PR. Review the resulting diff in Cockpit.
+
+![Asking for a regression test for an empty resources array](docs/screenshots/landing-agent-prompt.png)
+
+Agents can also [wait for new review comments](https://prcockpit.com/#cli-flow) with `pr-cockpit listen` instead of polling GitHub.
+
+### File history
+
+Click **History** above a file’s diff and pick an earlier commit to see what it changed.
+
+![A previous commit selected next to its changes to a VS Code file](docs/screenshots/landing-file-history.png)
+
+### Merge analytics
+
+In **Settings → Analytics**, pick a repository, base branch and date range. Hover over a square to see which PRs an author merged that day.
+
+<picture>
+  <source media="(prefers-reduced-motion: reduce)" srcset="docs/screenshots/landing-analytics-poster.webp">
+  <img src=".github/analytics.webp" alt="Exploring 30 days of GraphQL merges, from one author’s five PRs on a single day to the overall trend.">
+</picture>
+
+The demos use public PRs in an offline copy of Cockpit. No changes were pushed to the featured projects.
+
 ## Screenshots
 
-<table>
-  <tr>
-    <td width="33%"><a href="docs/screenshots/landing-search-poster.png"><img alt="Search palette over the desktop" src="docs/screenshots/landing-search-poster.png"></a><br>Search</td>
-    <td width="33%"><a href="docs/screenshots/landing-inbox.png"><img alt="VS Code pull requests grouped by review status" src="docs/screenshots/landing-inbox.png"></a><br>Queue</td>
-    <td width="33%"><a href="docs/screenshots/landing-search-detail.png"><img alt="Rust pull request with an illustrated description" src="docs/screenshots/landing-search-detail.png"></a><br>Review</td>
-  </tr>
-  <tr>
-    <td><a href="docs/screenshots/landing-hide-tests-poster.png"><img alt="GraphQL diff with all six files visible" src="docs/screenshots/landing-hide-tests-poster.png"></a><br><a href="docs/screenshots/landing-hide-tests-cockpit.png">Filter</a></td>
-    <td valign="bottom"><a href="docs/screenshots/landing-file-history.png"><img alt="An earlier commit and its changes to a VS Code file" src="docs/screenshots/landing-file-history.png"></a><br>History</td>
-    <td valign="bottom"><a href="docs/screenshots/landing-revert-menu.png"><img alt="Revert one change or a whole file from the diff" src="docs/screenshots/landing-revert-menu.png"></a><br>Revert</td>
-  </tr>
-  <tr>
-    <td><a href="docs/screenshots/landing-editor.png"><img alt="Adding an empty-array check in the inline editor" src="docs/screenshots/landing-editor.png"></a><br>Edit</td>
-    <td><a href="docs/screenshots/landing-agent-prompt.png"><img alt="Asking an agent for a regression test" src="docs/screenshots/landing-agent-prompt.png"></a><br>Agent</td>
-    <td valign="bottom"><a href="docs/screenshots/justshowme-gh-img.png"><img alt="JustShowMe and gh-img: from a code change to an inline diagram" src="docs/screenshots/justshowme-gh-img.png"></a><br>Illustrate</td>
-  </tr>
-</table>
+[Search](docs/screenshots/landing-search-poster.png) · [Queue](docs/screenshots/landing-inbox.png) · [PR details](docs/screenshots/landing-search-detail.png) · [All files](docs/screenshots/landing-hide-tests-poster.png) · [Tests hidden](docs/screenshots/landing-hide-tests-cockpit.png) · [Editor](docs/screenshots/landing-editor.png) · [Illustrated PR](docs/screenshots/justshowme-gh-img.png)
 
 ## Usage statistics
 

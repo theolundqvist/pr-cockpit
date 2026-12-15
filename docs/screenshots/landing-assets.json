@@ -5,9 +5,9 @@
       "width": 1440,
       "height": 1062,
       "theme": "light",
-      "treatment": "Offline desktop capture, 290 frames at 30 fps, VP9 and H.264",
-      "source": "server/mockData/microsoft-vscode and rust-lang/rust#160859",
-      "scenario": "Switch to manual groups, choose VS Code, hide drafts and search for chat"
+      "treatment": "Offline desktop capture, 363 frames at 30 fps, VP9 and H.264",
+      "source": "vuejs/core#16417, #16401, #16469, #16463 and angular/angular#72410, #72487",
+      "scenario": "Group conventional PR titles by feature area and PR type, choose Vue, hide drafts and search for react"
     },
     {
       "path": "docs/screenshots/landing-actions.webm",
@@ -23,9 +23,9 @@
       "width": 1440,
       "height": 1054,
       "theme": "light",
-      "treatment": "Offline desktop capture, 268 frames at 30 fps, VP9 and H.264",
+      "treatment": "Offline desktop capture, 386 frames at 30 fps, VP9 and H.264",
       "source": "server/mockData/microsoft-vscode",
-      "scenario": "microsoft/vscode#331804: edit the resources guard, review the patch and select Commit to PR. The request is intercepted locally."
+      "scenario": "microsoft/vscode#331804: preview and discard a single revert, edit the resources guard instead, review the patch and select Commit to PR. The request is intercepted locally."
     },
     {
       "path": "docs/screenshots/landing-analytics.webm",
