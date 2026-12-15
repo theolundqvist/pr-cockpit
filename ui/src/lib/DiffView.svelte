@@ -80,7 +80,8 @@
   let copiedTimer;
   let fileEditor = $state(null);
   let fileEditRequest;
-  let editMenu = $state(null);
+  // revertChange finds the selected row by identity within the hunk.
+  let editMenu = $state.raw(null);
   let editMenuRequest = 0;
   let githubSetup = $state(null);
   let editMenuNode;
