@@ -584,9 +584,19 @@ switch (operation) {
     console.log(stable(input));
     break;
   }
-  case "pr-current":
-    console.log(Number(!input.snapshot?.newerActivityAt));
+  case "pr-observation": {
+    if (input.snapshot?.newerActivityAt) break;
+    console.log("current");
+    const ci = input.ci;
+    if (argument !== "ci" || input.state !== "OPEN" || input.snapshot?.freshness !== "recent"
+      || ci?.state !== "PENDING" || ci.running !== 0) break;
+    for (const run of ci.workflowRuns ?? []) {
+      if (run.holds === "PENDING" && run.status === "completed" && Number.isSafeInteger(run.id) && Number.isSafeInteger(run.attempt)) {
+        console.log(`${run.id}:${run.attempt}`);
+      }
+    }
     break;
+  }
   case "pr-blocked": {
     // a cancelled check never produced a verdict, so it blocks the same way a failure does
     const failedCi = Number(input.ci?.failed) > 0 || Number(input.ci?.cancelled) > 0 || /^(FAILURE|ERROR)$/i.test(String(input.ci?.state ?? ""));
@@ -828,11 +838,12 @@ run_json_url="$base_url/jobs"
 blocked_scope="$listen_scope"
 [[ "$next_change" = "0" ]] || blocked_scope="next"
 wait_for_pr_change() {
-  local interval=$1 payload previous current
+  local interval=$1 payload previous current observation attempt remaining requested=" "
   payload=$(fetch_pr_json) || return
   previous=$(json_transform pr-fingerprint "$listen_scope" <<<"$payload")
   while true; do
-    if [[ "$(json_transform pr-current <<<"$payload" 2>/dev/null)" = "1" ]]; then
+    observation=$(json_transform pr-observation "$listen_scope" <<<"$payload" 2>/dev/null) || observation=""
+    if [[ -n "$observation" ]]; then
       if [[ "$(json_transform pr-blocked "$blocked_scope" <<<"$payload")" = "1" ]]; then
         return 0
       fi
@@ -840,6 +851,16 @@ wait_for_pr_change() {
       if [[ "$current" != "$previous" ]]; then
         ci_progress_only "$previous" "$current" || return 0
       fi
+      # A completed run can lack the full attempt job list. Only a later PR snapshot can settle CI.
+      while IFS= read -r attempt; do
+        [[ "$attempt" != current && "$requested" != *" $attempt "* ]] || continue
+        remaining=$((listen_timeout - SECONDS))
+        (( remaining > 0 )) || listen_deadline
+        requested+="$attempt "
+        curl --noproxy '*' -fsS --max-time "$remaining" --get \
+          --data-urlencode "runId=${attempt%:*}" --data-urlencode "format=json" \
+          "http://127.0.0.1:$port/api/agent/repo/$repo/runs" >/dev/null || true
+      done <<<"$observation"
     fi
     sleep "$interval"
     listen_deadline

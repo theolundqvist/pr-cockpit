@@ -67,7 +67,7 @@ pr-cockpit listen owner/repo#123 --ci-only
 pr-cockpit --help
 ```
 
-`listen` exits on a change or an existing blocker. Use `--next-change` to wait past current blockers. Use `--run` and `--attempt` to inspect earlier job logs. `--json` gives structured output. A push invalidates a queued merge of the previous head.
+`listen` exits on a change or an existing blocker. Use `--next-change` to wait past current blockers. With `--ci-only`, if no checks are running but a completed workflow still lacks job-list evidence, the listener requests its jobs once per attempt and waits for the PR summary to confirm the verdict. Use `--run` and `--attempt` to inspect earlier job logs. `--json` gives structured output. A push invalidates a queued merge of the previous head.
 
 ## Local storage and live updates
 

@@ -1543,6 +1543,43 @@ test("listen --run waits through GitHub failures and delivers a finished run who
   }
 });
 
+test("listen --ci-only reads missing completed attempts once and waits for a verified verdict", async () => {
+  const requests: string[] = [];
+  let reads = 0;
+  const server = Bun.serve({
+    port: 0,
+    fetch(request) {
+      const url = new URL(request.url);
+      if (url.pathname === "/api/agent/repo/owner/repo/runs") {
+        requests.push(`${request.method} ${url.searchParams.get("runId")} at ${reads}`);
+        return Response.json({ jobs: [] });
+      }
+      if (url.searchParams.get("format") !== "json") return new Response("settled\n");
+      reads++;
+      const done = requests.length === 3 && reads >= 6;
+      const terminal = { attempt: 1, status: "completed", conclusion: "skipped", holds: "PENDING" };
+      return Response.json({
+        state: "OPEN", snapshot: { freshness: reads === 1 ? "outdated" : "recent" },
+        ci: {
+          state: done ? "SUCCESS" : "PENDING", complete: done, running: reads === 2 ? 1 : 0, skipped: 2,
+          workflowRuns: done ? [] : [
+            { ...terminal, id: 21, attempt: reads >= 5 ? 2 : 1 }, { ...terminal, id: 22 }, { ...terminal, id: 23, status: "queued" },
+          ],
+        },
+      });
+    },
+  });
+  try {
+    const result = await runCli(["listen", "--ci-only", "--timeout", "3", "owner/repo#1"], server.port!);
+    expect(requests).toEqual(["GET 21 at 3", "GET 22 at 3", "GET 21 at 5"]);
+    expect(result.exitCode).toBe(0);
+    expect(result.output).toBe("settled\n");
+    expect(reads).toBeGreaterThanOrEqual(6);
+  } finally {
+    server.stop(true);
+  }
+});
+
 test("listen --ci-only sleeps through pending progress and wakes once CI settles", async () => {
   let reads = 0;
   const server = Bun.serve({
