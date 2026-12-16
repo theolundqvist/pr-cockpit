@@ -27,7 +27,8 @@ import {
   type RunJobRow,
   type WorkflowRunRow,
 } from "./db.ts";
-import type { RunJob, RunJobStep, WorkflowRun } from "./review.ts";
+import type { PrDetail, RunJob, RunJobStep, WorkflowRun } from "./review.ts";
+import { catalogCoversChecks, currentChecks } from "./checkState.ts";
 import {
   fetchFileContents,
   fetchJobLog,
@@ -786,15 +787,16 @@ export async function cacheGithubActionsForCommit(
   headSha: string,
   fetchers: ActionsFetchers = liveFetchers,
   currentHead = false,
+  lastCommit?: PrDetail["lastCommit"],
 ): Promise<void> {
   if (currentHead) {
     const lease = renewActionsLease(repo, number, headSha);
-    // Once this head is read in full, webhooks deliver every later run and job change, so
-    // rereading it on each check event only spent REST quota (a job list per running workflow).
-    // Job events can still arrive without their run's completion or rerun event, which only a reread settles.
+    // A check can name a new run before its webhook arrives, even on a fully observed head.
+    const checks = lastCommit?.nodes?.[0]?.commit?.statusCheckRollup?.contexts?.nodes ?? [];
     const coveredSince = fetchers.webhookCoveredSince?.(repo) ?? null;
     const cached = workflowRunsForLease(repo, number, headSha);
     if (lease.bootstrapped_at !== null && coveredSince !== null && coveredSince <= Date.parse(lease.bootstrapped_at)
+      && catalogCoversChecks(currentChecks(checks), cached)
       && cached.every((run) => run.jobs_fetched_at !== null && !runEventMissed(run))) return;
   }
   const runs = (await catalogRequest(() => fetchers.fetchWorkflowRuns(repo, headSha))).map(compactRun);

@@ -264,7 +264,7 @@ async function refreshPrNow(
     // REST round trip or more, so the checks and status above are published first and the
     // renderer is told again once the catalog lands; the refresh settles only after both,
     // but the next refresh of this PR starts without waiting for it.
-    const followUp = cacheGithubActionsForCommit(repo, number, detail.checksHeadOid ?? detail.headRefOid, undefined, true)
+    const followUp = cacheGithubActionsForCommit(repo, number, detail.checksHeadOid ?? detail.headRefOid, undefined, true, detail.lastCommit)
       .catch((error) => console.error(`Actions coverage refresh failed for ${repo}#${number}:`, error))
       .then(() => invalidatePr(repo, number));
     return { followUp };

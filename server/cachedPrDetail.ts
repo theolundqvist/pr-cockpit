@@ -46,7 +46,7 @@ export function refreshCachedPrDetail(
     invalidatePr(repo, number);
     prefetchDetailImages(detail);
     if (scope === "review") return;
-    await cacheGithubActionsForCommit(repo, number, detail.checksHeadOid ?? detail.headRefOid, undefined, true)
+    await cacheGithubActionsForCommit(repo, number, detail.checksHeadOid ?? detail.headRefOid, undefined, true, detail.lastCommit)
       .catch((error) => console.error(`Actions coverage refresh failed for ${repo}#${number}:`, error));
     invalidatePr(repo, number);
   });

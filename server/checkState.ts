@@ -58,6 +58,14 @@ export function currentChecks(checks: PrCheck[]): PrCheck[] {
   return [...selected.values()];
 }
 
+export function catalogCoversChecks(checks: PrCheck[], runs: { run_id: number }[]): boolean {
+  const ids = new Set(runs.map((run) => run.run_id));
+  return checks.every((check) => {
+    const id = check.__typename === "CheckRun" ? check.checkSuite?.workflowRun?.databaseId : null;
+    return id == null || ids.has(id);
+  });
+}
+
 // Skipped and neutral jobs satisfy GitHub's required checks, without claiming they ran.
 export function unsatisfiedRequiredChecks(detailJson: string): string[] {
   let detail: PrDetail | null = null;

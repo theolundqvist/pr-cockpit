@@ -143,7 +143,7 @@ import type { GithubAuthStatus } from "./githubAuth.ts";
 import { handleGithubAppSetup } from "./githubAppSetup.ts";
 import { branchesFromMirror, commitsFromMirror, commitStatsFromMirror, conflictFilesFromMirror, conflictMergeFromMirror, diffFromMirror, fetchMirror, fileFromMirror, INCREMENTAL_FETCH_TIMEOUT_MS, materializePrWorktree, MirrorFetchError, mirrorDefaultBranch, resolvedMergeFromMirror, summarizeCommitStats, type MirrorDiffResult, type PullRequestCommit } from "./mirror.ts";
 import { cachedGeneratedPathsFromMirror, generatedFilesFromMirror, generatedPathsForCommitsFromMirror } from "./generatedFiles.ts";
-import { checkState, currentChecks, type CheckState } from "./checkState.ts";
+import { catalogCoversChecks, checkState, currentChecks, type CheckState } from "./checkState.ts";
 import { currentBaseRef, discardMutation, enqueueMutation, isTaskIntent, mutationsForPr, retryMutation, type MutationPayload } from "./mutations.ts";
 import { isMergeMethod, mergeMethodFor, mergeMethodSourceFor, setMergeMethodPreference } from "./mergeMethod.ts";
 import { AGENT_DEFAULTS, askViewEnabled, pendingReviewsEnabled, quickGenerateEnabled, readSettings, relayConfig, restFallbackEnabled, restUsageEnabled, RELAY_APP_INSTALL_URL, RELAY_APP_SLUG, REVIEW_HANDOFF_REQUIREMENTS, safeMergeApprovalEnabled, settingsRepos, writeSettings, type AgentSetting, type Settings } from "./settings.ts";
@@ -1234,7 +1234,7 @@ async function handlePrDetail(
     const snapshotCutoffAt = new Date().toISOString();
     const detail = await runtime.fetchPrDetail(repoName, num, agentRead ? "agent read" : "app detail");
     if (recordView || agentRead) {
-      const actionsCatalog = runtime.cacheGithubActionsForCommit(repoName, num, detail.checksHeadOid ?? detail.headRefOid, undefined, true)
+      const actionsCatalog = runtime.cacheGithubActionsForCommit(repoName, num, detail.checksHeadOid ?? detail.headRefOid, undefined, true, detail.lastCommit)
         .catch((error) => console.error(`Actions coverage refresh failed for ${repoName}#${num}:`, error));
       // Agent summaries wait for logs; the PR view paints before the catalog finishes.
       if (agentRead) await actionsCatalog;
@@ -1463,10 +1463,7 @@ export function buildPrAgentSummary(
   }
   // Catalog evidence belongs to the head, not to an active viewer or detail-fetch time.
   const workflowCoverageComplete = observation?.head_sha === checksHead && observation.bootstrapped_at !== null
-    && checkNodes.every((check) => {
-      const runId = check.__typename === "CheckRun" ? check.checkSuite?.workflowRun?.databaseId : null;
-      return runId == null || runs.some((run) => run.run_id === runId);
-    });
+    && catalogCoversChecks(checkNodes, runs);
   let workflowsPending = false;
   let workflowsFailed = false;
   let workflowsCancelled = false;

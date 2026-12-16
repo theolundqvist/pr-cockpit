@@ -1,3 +1,4 @@
+import { cacheGithubActionsForCommit } from "./runLogs.ts";
 import { beforeEach, describe, expect, setSystemTime, spyOn, test } from "bun:test";
 import { buildFetchHandler as buildLiveFetchHandler, buildPrAgentSummary, checkoutTargetFor, formatPrAgentSummary, mergeabilityNeedsRefresh, normalizeAgentMutation, reviewThreadHandle, snapshotStatus, statsExcludingFiles, trackedDetailIsStale } from "./http.ts";
 import type { PrDetail } from "./review.ts";
@@ -816,6 +817,50 @@ describe("agent PR summary", () => {
         workflowRuns: [{ id: 30, workflow: "Approval", holds: "CANCELLED" }],
       });
       expect(formatPrAgentSummary(summary, { digest: true })).toContain("- WORKFLOW CANCELLED: Approval · run 30 attempt 1");
+    } finally {
+      for (const table of ["workflow_runs", "run_jobs", "actions_leases"]) db.query(`DELETE FROM ${table} WHERE repo = ?`).run(repo);
+    }
+  });
+
+  test("a replacement check repairs missing run coverage even under continuous webhooks", async () => {
+    const repo = "test/replaced-run";
+    const current = structuredClone(detail);
+    const head = current.headRefOid;
+    const nodes = current.lastCommit.nodes[0]!.commit.statusCheckRollup!.contexts.nodes;
+    nodes.length = 0;
+    const calls: string[] = [];
+    const run = (id: number) => ({
+      id, run_attempt: 1, head_sha: head, head_branch: "feature", name: "Triage", path: "triage.yml",
+      status: "completed", conclusion: "skipped", updated_at: "2026-10-18T10:00:00Z", html_url: null,
+    });
+    const catalog = [run(10)];
+    const refresh = () => cacheGithubActionsForCommit(repo, 1, head, {
+      webhookCoveredSince: () => 0,
+      fetchWorkflowRuns: async () => { calls.push("runs"); return catalog; },
+      fetchRunJobs: async (_, id) => { calls.push(`jobs:${id}`); return []; },
+      fetchJobLog: async () => "",
+      restRemaining: async () => 5000,
+    }, true, current.lastCommit);
+    const ci = () => buildPrAgentSummary(`${repo}#1`, current, null).ci;
+    const check = (id: number) => nodes.push({
+      __typename: "CheckRun", databaseId: id, name: "triage", status: "COMPLETED", conclusion: "SKIPPED",
+      detailsUrl: null, startedAt: null, completedAt: null, isRequired: false,
+      checkSuite: { workflowRun: { databaseId: id, workflow: { name: "Triage" } } },
+    });
+    try {
+      check(10);
+      await refresh();
+      expect(ci()).toMatchObject({ state: "SUCCESS", complete: true, skipped: 1 });
+      check(20);
+      expect(ci()).toMatchObject({ state: "PENDING", complete: false, skipped: 1 });
+      await refresh();
+      expect(ci()).toMatchObject({ state: "PENDING", complete: false });
+      catalog.push(run(20));
+      await refresh();
+      expect(ci()).toMatchObject({ state: "SUCCESS", complete: true, skipped: 1 });
+      check(15); // Delayed, superseded check is not a gap.
+      await refresh();
+      expect(calls).toEqual(["runs", "jobs:10", "runs", "runs", "jobs:20"]);
     } finally {
       for (const table of ["workflow_runs", "run_jobs", "actions_leases"]) db.query(`DELETE FROM ${table} WHERE repo = ?`).run(repo);
     }
