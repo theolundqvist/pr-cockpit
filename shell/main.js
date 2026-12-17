@@ -1063,11 +1063,9 @@ if (!app.requestSingleInstanceLock()) {
           type: "warning",
           message: failure.message,
           detail: failure.detail,
-          buttons: failure.settings ? ["Enter Manually", "Open Accessibility Settings"] : ["Enter Manually"],
+          buttons: ["Enter Manually"],
           defaultId: 0,
           cancelId: 0,
-        }).then(({ response }) => {
-          if (response === 1 && failure.settings) shell.openExternal(failure.settings);
         }).catch(() => {});
       },
     });

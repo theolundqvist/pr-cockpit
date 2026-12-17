@@ -117,11 +117,11 @@ describe("native selected text activation", () => {
     expect(state.failures).toEqual([]);
   });
 
-  test("permission denial still opens manual entry and explains the actual permission", async () => {
+  test("permission denial opens manual entry silently", async () => {
     const state = fixture(async () => ({ status: "accessibility-denied", selectedText: "not imported" }));
     await state.opener.open();
     expect(state.events[1]).toEqual({ selectedText: "" });
-    expect(state.failures[0].settings).toContain("Privacy_Accessibility");
+    expect(state.failures).toEqual([]);
   });
 
   test("capture failures do not escape or report private error messages", async () => {

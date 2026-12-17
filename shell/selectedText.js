@@ -1,11 +1,4 @@
-const ACCESSIBILITY_SETTINGS = "x-apple.systempreferences:com.apple.preference.security?Privacy_Accessibility";
-
 function selectionFailure(status) {
-  if (status === "accessibility-denied") return {
-    message: "Allow Accessibility to capture selected text",
-    detail: "Open System Settings → Privacy & Security → Accessibility and enable PR Cockpit (or the Electron app running this instance). Automation permission is not needed. You can still enter a prompt manually.",
-    settings: ACCESSIBILITY_SETTINGS,
-  };
   if (status === "secure-input") return {
     message: "Protected text was not captured",
     detail: "Quick Generate does not read password fields or capture while macOS Secure Input is active. You can enter a prompt manually.",
@@ -75,11 +68,11 @@ function createSelectionOpener({ getPanel, capture, reportFailure }) {
       }
       if (request !== generation || getPanel() !== panel) return;
       const detail = { selectedText: result.status === "ok" ? result.selectedText : "" };
-      const failure = result.status === "ok" ? null : selectionFailure(result.status);
-      const actionable = failure && (failure.settings || result.status === "clipboard-restore-failed");
-      if (failure && !actionable) detail.captureError = `${failure.message}. ${failure.detail}`;
+      const failure = result.status === "ok" || result.status === "accessibility-denied" ? null : selectionFailure(result.status);
+      const modal = result.status === "clipboard-restore-failed";
+      if (failure && !modal) detail.captureError = `${failure.message}. ${failure.detail}`;
       panel.show(detail);
-      if (actionable) reportFailure(failure, panel);
+      if (modal) reportFailure(failure, panel);
     },
   };
 }
