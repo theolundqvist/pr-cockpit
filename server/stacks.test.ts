@@ -155,10 +155,15 @@ test("GitHub stacks are looked up, linked, and merged only at their reviewed hea
       body: JSON.stringify({ payload }),
     }));
     const cache = (number, head) => db.upsertCachedPrDetail({ repo, number, head_sha: sha(head), detail_json: "{}", fetched_at: new Date().toISOString() });
-    const settled = async (number) => {
-      for (;;) {
-        const [row] = db.listMutationsForPr(repo, number);
-        if (row.state === "failed") return { state: row.state, error: row.error, request: JSON.parse(row.payload_json).request ?? null };
+    const settled = async (response) => {
+      const { id } = await response.json();
+      for (let waited = 0; ; waited += 20) {
+        const row = db.listMutationsForPr(repo, 103).find((candidate) => candidate.id === id);
+        if (!row) return { state: "completed" };
+        if (row.state === "failed" || waited > 30_000) {
+          db.deleteMutation(id);
+          return { state: row.state, error: row.error, request: JSON.parse(row.payload_json).request ?? null };
+        }
         await Bun.sleep(20);
       }
     };
@@ -168,13 +173,15 @@ test("GitHub stacks are looked up, linked, and merged only at their reviewed hea
     cache(101, "a");
     cache(102, "f");
     out.forced = await (await cli("103/mutations", { kind: "stack-merge", force: true })).json();
-    out.staleReview = (await cli("103/mutations", { kind: "stack-merge" })).status;
-    out.staleReviewOutcome = { ...await settled(103), writes: writes() };
-    db.deleteMutation(db.listMutationsForPr(repo, 103)[0].id);
+    github.results = [result("merged", "Pull request was merged.")];
+    const staleReview = await cli("103/mutations", { kind: "stack-merge" });
+    out.staleReview = staleReview.status;
+    out.staleReviewOutcome = { ...await settled(staleReview), writes: writes() };
     cache(102, "b");
     github.results = [result("pending", "Merge request is in progress."), result("failed", "Required status check is expected.")];
-    out.reviewed = (await cli("103/mutations", { kind: "stack-merge", method: "rebase" })).status;
-    out.reviewedOutcome = { ...await settled(103), writes: writes() };
+    const reviewedMerge = await cli("103/mutations", { kind: "stack-merge", method: "rebase" });
+    out.reviewed = reviewedMerge.status;
+    out.reviewedOutcome = { ...await settled(reviewedMerge), writes: writes() };
     reset();
     out.read = await (await cli("102/stack?format=json")).json();
     out.read = { position: out.read.stack.position, size: out.read.stack.size, mergeThrough: out.read.stack.mergeThrough };
