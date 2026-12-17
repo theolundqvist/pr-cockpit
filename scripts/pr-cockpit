@@ -16,7 +16,7 @@ Usage:
   pr-cockpit merge REF [--method squash|merge|rebase] [--force]
   pr-cockpit stack REF [--json]
   pr-cockpit link-stack REF NUMBER...
-  pr-cockpit merge-stack REF [--method squash|merge|rebase]
+  pr-cockpit merge-stack REF [--method squash|merge|rebase] [--bypass-rules]
   pr-cockpit COMMAND REF [COMMAND_OPTIONS]
   pr-cockpit open REF
   pr-cockpit update
@@ -36,7 +36,7 @@ Mutation commands:
                        or add them on top of the stack REF starts
   merge-stack          merge REF and every unmerged layer below it in one GitHub stack merge, or
                        queue them where the base requires a merge queue; pins every layer to its
-                       cached head and never bypasses merge requirements
+                       cached head; --bypass-rules explicitly requests a GitHub admin override
   update-branch        update the PR branch from its base
   ready-for-review     mark a draft ready
   convert-to-draft     convert the PR back to a draft
@@ -389,6 +389,7 @@ while (($#)); do
       mutation_method="$1"
       ;;
     --force) force="1" ;;
+    --bypass-rules) [[ "$command" = "merge-stack" ]] || usage; positionals+=("--bypass-rules") ;;
     --path)
       [[ $# -gt 1 ]] || usage
       shift
@@ -1065,10 +1066,10 @@ try {
       break;
     }
     case "merge-stack":
-      exact(0, "merge-stack takes only a PR reference");
+      if (args.length && (args.length !== 1 || args[0] !== "--bypass-rules")) fail("unexpected merge-stack arguments");
       uses.add("method");
       if (method && !["squash", "merge", "rebase"].includes(method)) fail("invalid merge method");
-      payload = { kind: "stack-merge", ...(method ? { method } : {}) };
+      payload = { kind: "stack-merge", ...(args.length ? { bypassRules: true } : {}), ...(method ? { method } : {}) };
       break;
     case "update-branch":
       exact(0, "update-branch takes only a PR reference");

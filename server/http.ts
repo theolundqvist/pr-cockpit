@@ -2034,12 +2034,14 @@ async function agentStackMerge(repo: string, number: number, input: object): Pro
   if ("force" in input) throw new Error("a stack merge cannot bypass merge requirements");
   const method = fieldValue(input, "method");
   if ("method" in input && !isMergeMethod(method)) throw new Error("invalid merge method");
+  if ("bypassRules" in input && input.bypassRules !== true) throw new Error("bypassRules must be true or omitted");
   const { stack } = await lookupStack(repo, number, "user action", true);
   if (!stack) throw new Error(`${repo}#${number} is not in a GitHub stack`);
   const { layers, blocker } = planStackMerge(stack, number);
   if (blocker) throw new Error(blocker);
   return {
     kind: "stack-merge",
+    ...("bypassRules" in input ? { bypassRules: true } : {}),
     stack: stack.number,
     baseRef: stack.baseRef,
     layers: layers.map((layer) => {

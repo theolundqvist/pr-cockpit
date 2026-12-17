@@ -184,6 +184,7 @@ function assertMutationPayload(value: unknown): asserts value is MutationPayload
   }
   if (value.kind === "stack-merge") {
     if ("force" in value) throw new Error("a stack merge cannot bypass merge requirements");
+    if ("bypassRules" in value && value.bypassRules !== true) throw new Error("bypassRules must be true or omitted");
     if (!("stack" in value) || !positiveId(value.stack)
       || !("baseRef" in value) || typeof value.baseRef !== "string" || !value.baseRef
       || !("method" in value) || !isMergeMethod(value.method)

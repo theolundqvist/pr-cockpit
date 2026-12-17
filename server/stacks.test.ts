@@ -84,6 +84,8 @@ test("GitHub stacks are looked up, linked, and merged only at their reviewed hea
 
     reset();
     out.accepted = { uuid: await startStackMerge(repo, 103, reviewed), writes: writes() };
+    reset();
+    out.override = { uuid: await startStackMerge(repo, 103, { ...reviewed, bypassRules: true }), writes: writes() };
     reset(changed((nodes) => { nodes[0].pullRequest.isMergeQueueEnabled = true; }));
     github.submit = () => Response.json({ status: "enqueued", details: { message: "Pull request was added to the merge queue." } });
     out.queued = { uuid: await startStackMerge(repo, 103, reviewed), writes: writes() };
@@ -225,6 +227,7 @@ test("GitHub stacks are looked up, linked, and merged only at their reviewed hea
     });
 
     expect(out.accepted).toEqual({ uuid: "uuid-1", writes: [direct("squash")] });
+    expect(out.override).toEqual({ uuid: "uuid-1", writes: [`PUT /repos/fixture/app/pulls/103/merge-async ${JSON.stringify({ merge_action: "default", sha: sha("c"), bypass_rules: true, merge_method: "squash" })}`] });
     expect(out.queued).toEqual({ uuid: null, writes: [queue] });
     expect(out.queuedAfterBottomMerged).toEqual([queue]);
     expect(out.afterBottomMerged).toEqual({ uuid: "uuid-1", writes: [direct("squash")] });

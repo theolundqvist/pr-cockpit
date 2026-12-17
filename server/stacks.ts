@@ -26,6 +26,7 @@ export type PullRequestStack = {
 };
 
 export type ReviewedStack = {
+  bypassRules?: boolean;
   stack: number;
   baseRef: string;
   layers: Array<{ number: number; headSha: string }>;
@@ -101,7 +102,8 @@ export async function startStackMerge(repo: string, through: number, reviewed: R
     if (blocker) throw new StackMergeError(blocker);
     const head = reviewed.layers.at(-1)!.headSha;
     const method = stack.mergeQueue ? null : reviewed.method;
-    const result = await submitStackMerge(repo, through, head, method);
+    if (stack.mergeQueue && reviewed.bypassRules) throw new StackMergeError("Cannot bypass a merge queue");
+    const result = await submitStackMerge(repo, through, head, method, reviewed.bypassRules);
     if (result.status === "failed") throw new StackMergeError(`GitHub did not merge the stack: ${result.details.message}`);
     if (result.status !== "pending") return null;
     if (result.existing && (result.details.expected_head_sha !== head || (method !== null && result.details.merge_method !== method))) {

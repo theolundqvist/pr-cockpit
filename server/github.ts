@@ -4718,8 +4718,8 @@ async function stackMergeRequest(method: string, path: string, body?: unknown): 
   });
 }
 
-export function submitStackMerge(repo: string, number: number, sha: string, method: MergeMethod | null): Promise<StackMergeResult> {
-  return stackMergeRequest("PUT", `/repos/${repo}/pulls/${number}/merge-async`, { merge_action: "default", sha, ...(method ? { merge_method: method } : {}) });
+export function submitStackMerge(repo: string, number: number, sha: string, method: MergeMethod | null, bypassRules = false): Promise<StackMergeResult> {
+  return stackMergeRequest("PUT", `/repos/${repo}/pulls/${number}/merge-async`, { merge_action: "default", sha, ...(bypassRules ? { bypass_rules: true } : {}), ...(method ? { merge_method: method } : {}) });
 }
 
 export function fetchStackMergeResult(repo: string, number: number, uuid: string): Promise<StackMergeResult> {
