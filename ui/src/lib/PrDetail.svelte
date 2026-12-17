@@ -3813,8 +3813,10 @@
                   <button class="stack-refresh" onclick={() => (stackRefresh = { repo, number })}>Refresh</button>
                 </h3>
                 {#each stack.layers as layer (layer.number)}
-                  <a class="stack-layer" href={`#/pr/${repo}/${layer.number}`} aria-current={layer.number === number ? "page" : undefined} title={`${layer.title} · ${layer.draft ? "Draft" : layer.mergeState}`}>
-                    <span>#{layer.number}{#if layer.draft || layer.queued || layer.state !== "OPEN" || ["BLOCKED", "DIRTY"].includes(layer.mergeState)}<br />{layer.draft ? "Draft" : layer.queued ? "Queued" : layer.state !== "OPEN" ? layer.state.toLowerCase() : layer.mergeState === "DIRTY" ? "Conflict" : "Blocked"}{/if}</span><span>{layer.title}</span>
+                  {@const status = layer.state === "MERGED" ? "Merged" : layer.state === "CLOSED" ? "Closed" : layer.draft ? "Draft" : layer.queued ? "Queued" : layer.mergeState === "DIRTY" ? "Conflict" : layer.mergeState === "BLOCKED" ? "Blocked" : ""}
+                  <a class="stack-layer" href={`#/pr/${repo}/${layer.number}`} aria-current={layer.number === number ? "page" : undefined} title={`${layer.title} · ${status || layer.mergeState}`}>
+                    <span>#{layer.number}{#if layer.state === "MERGED"}<br /><strong class="badge merged">✓ Merged</strong>{:else if status}<br />{status}{/if}</span>
+                    <span>{layer.title}</span>
                   </a>
                 {/each}
               </div>
@@ -7702,6 +7704,8 @@
     font-size: 13px;
     text-decoration: none;
   }
+  .stack-layer span:first-child { min-width: 62px; }
+  .stack-layer strong { font-weight: 600; padding: 0 3px; }
   .stack-layer span:last-child { display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; overflow: hidden; overflow-wrap: anywhere; }
   .stack-layer[aria-current], .stack-layer:hover { background: var(--surface); }
   .stack-layer[aria-current] { font-weight: 600; }
