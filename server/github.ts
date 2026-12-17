@@ -4618,8 +4618,8 @@ export async function postInlineComment(
   });
 }
 
-export async function postReview(repo: string, number: number, event: string, body: string): Promise<void> {
-  await restRequest("POST", `/repos/${repo}/pulls/${number}/reviews`, { event, body });
+export async function postReview(repo: string, number: number, event: string, body: string, sha?: string): Promise<void> {
+  await restRequest("POST", `/repos/${repo}/pulls/${number}/reviews`, { event, body, commit_id: sha });
 }
 
 export async function mergePullRequest(repo: string, number: number, method: MergeMethod, sha?: string): Promise<void> {
