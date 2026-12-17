@@ -1324,6 +1324,63 @@
     submitVerdict();
   }
 
+  let stackEnabled = $derived(prefs.githubStacksEnabled && liveState && !isGitLab(repo));
+  let stack = $state(null);
+  let stackError = $state("");
+  let stackLoading = $state(false);
+  let stackRefresh = $state(null);
+  let stackMutation = $derived(mutations.find((m) => m.kind === "stack-merge"));
+  let stackAction = $derived(stackEnabled && (stack || stackError || stackLoading));
+  let stackBlocker = $derived(stack && (stack.layers.find((l) => l.number === number)?.headSha !== pr?.headRefOid
+    ? "This pull request changed. Refresh before merging."
+    : stack.mergeThrough.blocker));
+
+  $effect(() => {
+    stack = null;
+    stackError = "";
+    stackLoading = false;
+    if (!stackEnabled || !pr?.headRefOid) return;
+    const controller = new AbortController();
+    const url = `/api/pr/${repo}/${number}/stack${stackRefresh?.number === number && stackRefresh.repo === repo ? "?fresh=1" : ""}`;
+    stackLoading = true;
+    fetch(url, { signal: controller.signal }).then(async (res) => {
+      const body = await res.json();
+      if (!res.ok) throw new Error(body.error || "Couldn't load stack");
+      if (!controller.signal.aborted) stack = body.stack;
+    }).catch((err) => {
+      if (!controller.signal.aborted) stackError = err.message;
+    }).finally(() => {
+      if (!controller.signal.aborted) stackLoading = false;
+    });
+    return () => controller.abort();
+  });
+
+  function requestStackMerge() {
+    if (!stack || stackBlocker || stackMutation || mergeMutation) return;
+    if (mergeBlockedByQuota) {
+      quotaMergeModal = true;
+      return;
+    }
+    const { layers, method } = stack.mergeThrough;
+    const action = stack.mergeQueue ? "Queue" : "Merge";
+    const target = { repo, number, stack: stack.number, baseRef: stack.baseRef };
+    confirmAction = {
+      title: `${action} ${layers.length} ${layers.length === 1 ? "pull request" : "pull requests"} into ${target.baseRef}?`,
+      message: `${layers.map((l) => `#${l.number}`).join(" → ")} · ${stack.mergeQueue ? "Merge queue" : method}`,
+      confirmLabel: `${action} through #${number}`,
+      run: async () => {
+        try {
+          await enqueueMutation(target.repo, target.number, {
+            kind: "stack-merge", stack: target.stack, baseRef: target.baseRef, layers, method,
+          });
+          await refreshMutations();
+        } catch (error) {
+          mergeFlash.show(error.message);
+        }
+      },
+    };
+  }
+
   let mergeMutation = $derived(mutations.find((m) => m.kind === "merge"));
   let mergeMethodLabel = $derived(pr.mergeMethod === "merge" ? "merge commit" : pr.mergeMethod ?? "squash");
   let mergeActionMethodLabel = $derived(pr.mergeMethod === "merge" ? "commit" : pr.mergeMethod ?? "squash");
@@ -1338,6 +1395,7 @@
   // an empty GitHub pool makes the merge call fail, so ask for confirmation only when
   // Cockpit can actually carry it out and offer GitHub's own merge button otherwise
   function requestMerge(force = false) {
+    if (stackAction) return;
     if (signedOut) return;
     if (mergeBlockedByQuota) {
       quotaMergeModal = true;
@@ -1855,6 +1913,7 @@
   let updateMutation = $derived(mutations.find((m) => m.kind === "update-branch"));
 
   async function submitUpdateBranch() {
+    if (stackAction) return;
     await enqueueMutation(repo, number, { kind: "update-branch" });
     await refreshMutations();
   }
@@ -2930,7 +2989,8 @@
       } else if (e.key === "E") {
         openExternalEditor();
       } else if (e.key === "m") {
-        if (mergeGate.action === "merge" && !mergeMutation) requestMerge();
+        if (stackAction) requestStackMerge();
+        else if (mergeGate.action === "merge" && !mergeMutation) requestMerge();
         else if (mergeGate.reason) mergeFlash.show(mergeGate.reason);
       } else if (e.key === "M") {
         requestForceMergeShortcut();
@@ -3747,6 +3807,18 @@
           {#if signedOut}
             <div class="side-block"><a href="#/settings">Connect GitLab</a> to see discussions and review this merge request.</div>
           {:else if liveState}
+            {#if stackEnabled && stack}
+              <div class="side-block">
+                <h3 class="side-title">Stack <span class="dim">{stack.position} of {stack.size}</span>
+                  <button class="stack-refresh" onclick={() => (stackRefresh = { repo, number })}>Refresh</button>
+                </h3>
+                {#each stack.layers as layer (layer.number)}
+                  <a class="stack-layer" href={`#/pr/${repo}/${layer.number}`} aria-current={layer.number === number ? "page" : undefined} title={`${layer.title} · ${layer.draft ? "Draft" : layer.mergeState}`}>
+                    <span>#{layer.number}{#if layer.draft || layer.queued || layer.state !== "OPEN" || ["BLOCKED", "DIRTY"].includes(layer.mergeState)}<br />{layer.draft ? "Draft" : layer.queued ? "Queued" : layer.state !== "OPEN" ? layer.state.toLowerCase() : layer.mergeState === "DIRTY" ? "Conflict" : "Blocked"}{/if}</span><span>{layer.title}</span>
+                  </a>
+                {/each}
+              </div>
+            {/if}
             <div class="side-block">
               <h3 class="side-title">Actions</h3>
               <div class="actions">
@@ -3838,6 +3910,23 @@
                   {:else}
                     <button class="merge-btn" onclick={submitReadyForReview}>ready for review</button>
                   {/if}
+                {:else if stackAction && !mergeMutation}
+                  {#if stackError}
+                    <span class="stack-note">{stackError}</span>
+                    <button class="merge-btn update-action" onclick={() => (stackRefresh = { repo, number })}>Retry stack lookup</button>
+                  {:else if stack}
+                    {#if stackMutation?.state === "failed"}
+                      <span class="stack-note">{stackMutation.error}</span>
+                      <button class="merge-btn update-action" onclick={() => handleDiscard(stackMutation.id)}>Dismiss</button>
+                    {:else}
+                      <button class="merge-btn" data-event="merge-stack" disabled={!!stackMutation || !!stackBlocker} onclick={requestStackMerge}>
+                        {stackMutation ? "Submitting stack…" : `${stack.mergeQueue ? "Queue" : "Merge"} through #${number}`}
+                      </button>
+                      {#if stackBlocker}<span class="stack-note">{stackBlocker}</span>{/if}
+                    {/if}
+                  {:else}
+                    <button class="merge-btn" disabled>Checking stack…</button>
+                  {/if}
                 {:else if mergeGate.action === "merge" || mergeMutation}
                   {#if mergeMutation?.state === "pending"}
                     <button class="merge-btn" disabled>merging…</button>
@@ -3865,7 +3954,7 @@
                     <button class="merge-btn update-action shortcut-action" onclick={submitUpdateBranch}>update branch <Kbd keys="u" /></button>
                   {/if}
                 {/if}
-                {#if !pr.isDraft && mergeGate.action !== "merge" && !mergeMutation}
+                {#if !stackAction && !pr.isDraft && mergeGate.action !== "merge" && !mergeMutation}
                   {@render mergeControl(false)}
                 {/if}
                 {#if !pr.isDraft && githubAutoMergeMutation?.state === "pending"}
@@ -7602,4 +7691,24 @@
     color: var(--text-dim);
     cursor: default;
   }
+  .stack-layer {
+    display: flex;
+    gap: 8px;
+    align-items: baseline;
+    padding: 5px 6px;
+    margin-inline: -6px;
+    border-radius: var(--radius-md);
+    color: inherit;
+    font-size: 13px;
+    text-decoration: none;
+  }
+  .stack-layer span:last-child { display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; overflow: hidden; overflow-wrap: anywhere; }
+  .stack-layer[aria-current], .stack-layer:hover { background: var(--surface); }
+  .stack-layer[aria-current] { font-weight: 600; }
+  .stack-refresh { margin-left: auto; border: 0; background: none; font: inherit; cursor: pointer; }
+  .stack-refresh:hover { text-decoration: underline; }
+  .actions .merge-btn[data-event="merge-stack"] { background: light-dark(#1f883d, #238636); }
+  .actions .merge-btn[data-event="merge-stack"]:disabled { background: color-mix(in srgb, light-dark(#1f883d, #238636) 38%, var(--bg)); cursor: default; }
+  .stack-layer span:first-child, .stack-note, .stack-refresh { color: var(--muted); font-size: 12px; }
+  .stack-note { overflow-wrap: anywhere; }
 </style>

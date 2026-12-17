@@ -42,6 +42,7 @@ import { pendingReviewsEnabled } from "./settings.ts";
 import { invalidateInbox } from "./rendererInvalidation.ts";
 import { trackStep } from "./usageStats.ts";
 import { requestsGreptile } from "./greptileBudget.ts";
+import { awaitStackMerge, linkStack, StackMergeError, startStackMerge, type ReviewedStack } from "./stacks.ts";
 
 export type TaskIntent = { key: string; checked: boolean };
 
@@ -57,6 +58,8 @@ export type MutationPayload =
   | { kind: "resolve-thread"; threadId: string; resolved: boolean; codeScanningDismissal?: { reason: string; comment?: string } }
   | { kind: "review-verdict"; headSha?: string; event: "APPROVE" | "REQUEST_CHANGES" | "COMMENT"; body: string; pendingReviewId?: number }
   | { kind: "merge"; force: boolean; baseRef: string; headSha: string; method: MergeMethod; source: MergeMethodSource }
+  | { kind: "stack-link"; pullRequests: number[] }
+  | ({ kind: "stack-merge"; request?: { uuid: string } } & ReviewedStack)
   | { kind: "update-branch" }
   | { kind: "ready-for-review" }
   | { kind: "convert-to-draft" }
@@ -103,6 +106,8 @@ const KNOWN_KINDS: ReadonlySet<string> = new Set([
   "resolve-thread",
   "review-verdict",
   "merge",
+  "stack-link",
+  "stack-merge",
   "update-branch",
   "ready-for-review",
   "convert-to-draft",
@@ -134,6 +139,10 @@ const PENDING_KINDS: Record<string, true> = {
 };
 function positiveId(value: unknown): value is number {
   return typeof value === "number" && Number.isSafeInteger(value) && value > 0;
+}
+
+export function isStackLinkList(value: unknown): value is number[] {
+  return Array.isArray(value) && value.length >= 2 && value.every(positiveId) && new Set(value).size === value.length;
 }
 
 function validPendingLocation(value: {
@@ -169,6 +178,21 @@ function assertMutationPayload(value: unknown): asserts value is MutationPayload
     // A window still running the previous build sends no head, which would merge whatever was pushed since review.
     if (!("headSha" in value)) throw new Error("Cockpit was updated; reload the window before merging");
     if (typeof value.headSha !== "string" || !/^[0-9a-f]{40}$/i.test(value.headSha)) throw new Error("merge requires the reviewed head SHA");
+  }
+  if (value.kind === "stack-link" && !("pullRequests" in value && isStackLinkList(value.pullRequests))) {
+    throw new Error("linking a stack requires two or more distinct pull request numbers, bottom to top");
+  }
+  if (value.kind === "stack-merge") {
+    if ("force" in value) throw new Error("a stack merge cannot bypass merge requirements");
+    if (!("stack" in value) || !positiveId(value.stack)
+      || !("baseRef" in value) || typeof value.baseRef !== "string" || !value.baseRef
+      || !("method" in value) || !isMergeMethod(value.method)
+      || !("layers" in value) || !Array.isArray(value.layers) || value.layers.length === 0
+      || !value.layers.every((layer: unknown) => !!layer && typeof layer === "object"
+        && "number" in layer && positiveId(layer.number)
+        && "headSha" in layer && typeof layer.headSha === "string" && /^[0-9a-f]{40}$/i.test(layer.headSha))) {
+      throw new Error("a stack merge requires the stack, its base, a method, and the reviewed head of every layer");
+    }
   }
   if (value.kind === "github-auto-merge") {
     if (!("enable" in value) || typeof value.enable !== "boolean") throw new Error("GitHub auto-merge requires enable");
@@ -234,6 +258,12 @@ export function enqueueMutation(params: {
   }
   if (params.payload.kind === "edit-base" && !params.payload.base.trim()) {
     throw new Error("base branch cannot be empty");
+  }
+  if (params.payload.kind === "stack-link" && params.payload.pullRequests[0] !== params.number) {
+    throw new Error("a stack link is filed on its bottom pull request");
+  }
+  if (params.payload.kind === "stack-merge" && params.payload.layers.at(-1)!.number !== params.number) {
+    throw new Error("a stack merge is filed on the layer it merges through");
   }
   if (params.payload.kind === "resolve-thread") requireResolutionThread(params.repo, params.number, params.payload);
   const createdAt = new Date().toISOString();
@@ -389,6 +419,7 @@ function assertSupportedMutation(repo: string, payload: MutationPayload) {
     throw new Error("Review the current GitLab head before submitting.");
   }
   if (!features.nativeAutoMerge && (payload.kind === "github-auto-merge" || payload.kind === "auto-merge")) throw new Error("GitHub auto-merge requires a GitHub repository.");
+  if (isGitLab(repo) && (payload.kind === "stack-link" || payload.kind === "stack-merge")) throw new Error("Stacks require a GitHub repository.");
   if (!features.taskEdits && payload.kind === "edit-body" && payload.tasks) throw new Error("Edit the GitLab description to change its checklist.");
   if (!features.rebaseMerge && payload.kind === "merge" && payload.method === "rebase") throw new Error("GitLab controls the merge strategy.");
   if (!features.requestChanges && payload.kind === "review-verdict" && payload.event === "REQUEST_CHANGES") throw new Error("Leave a comment on GitLab instead.");
@@ -449,6 +480,14 @@ async function executeMutation(row: MutationRow): Promise<boolean> {
         throw new Error(`Cockpit merge gate rejected ${pr.mergeStateStatus}`);
       }
       await mergeWithSelection(row.repo, row.number, payload.baseRef, payload.method, payload.source, payload.headSha);
+      return true;
+    }
+    case "stack-link":
+      await linkStack(row.repo, payload.pullRequests);
+      return false;
+    case "stack-merge": {
+      const uuid = await startStackMerge(row.repo, row.number, payload);
+      row.payload_json = JSON.stringify({ ...payload, request: uuid === null ? undefined : { uuid } });
       return true;
     }
     case "update-branch":
@@ -645,10 +684,16 @@ export async function finalizeMutation(
   }
   const scope = REVIEW_SCOPED_KINDS[row.kind] ? "review" : "all";
   try {
+    const uuid = row.kind === "stack-merge" ? (JSON.parse(row.payload_json) as { request?: { uuid: string } }).request?.uuid : undefined;
+    if (uuid) await withGithubUsageSource("mutation recovery", () => awaitStackMerge(row.repo, row.number, uuid, () => !!getMutation(row.id)));
     await dependencies.refreshPr(row.repo, row.number, "mutation recovery", scope, "detail");
     if (merged) await dependencies.pollOnce();
     if (!mutationReflected(row)) throw new Error("refreshed cache does not contain the accepted change");
   } catch (err) {
+    if (err instanceof StackMergeError) {
+      dependencies.setMutationState(row.id, "failed", err.message);
+      return;
+    }
     const error = `GitHub accepted ${row.kind}, but cache refresh failed: ${err instanceof Error ? err.message : String(err)}`;
     dependencies.setMutationState(row.id, "refreshing", error);
     console.warn(error);
@@ -670,7 +715,9 @@ export async function recoverRefreshingMutations(
   dependencies: MutationCompletionDependencies = mutationCompletionDependencies,
 ): Promise<void> {
   for (const row of listRefreshingMutations()) {
-    await finalizeMutation(row, false, dependencies);
+    const settled = finalizeMutation(row, false, dependencies);
+    // Startup awaits this recovery, and GitHub may take minutes to finish a stack merge.
+    if (row.kind !== "stack-merge") await settled;
   }
 }
 

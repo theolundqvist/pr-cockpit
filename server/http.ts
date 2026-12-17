@@ -144,7 +144,8 @@ import { handleGithubAppSetup } from "./githubAppSetup.ts";
 import { branchesFromMirror, commitsFromMirror, commitStatsFromMirror, conflictFilesFromMirror, conflictMergeFromMirror, diffFromMirror, fetchMirror, fileFromMirror, INCREMENTAL_FETCH_TIMEOUT_MS, materializePrWorktree, MirrorFetchError, mirrorDefaultBranch, resolvedMergeFromMirror, summarizeCommitStats, type MirrorDiffResult, type PullRequestCommit } from "./mirror.ts";
 import { cachedGeneratedPathsFromMirror, generatedFilesFromMirror, generatedPathsForCommitsFromMirror } from "./generatedFiles.ts";
 import { catalogCoversChecks, checkState, currentChecks, type CheckState } from "./checkState.ts";
-import { currentBaseRef, discardMutation, enqueueMutation, isTaskIntent, mutationsForPr, retryMutation, type MutationPayload } from "./mutations.ts";
+import { currentBaseRef, discardMutation, enqueueMutation, isStackLinkList, isTaskIntent, mutationsForPr, retryMutation, type MutationPayload } from "./mutations.ts";
+import { lookupStack, planStackMerge } from "./stacks.ts";
 import { isMergeMethod, mergeMethodFor, mergeMethodSourceFor, setMergeMethodPreference } from "./mergeMethod.ts";
 import { AGENT_DEFAULTS, askViewEnabled, pendingReviewsEnabled, quickGenerateEnabled, readSettings, relayConfig, restFallbackEnabled, restUsageEnabled, RELAY_APP_INSTALL_URL, RELAY_APP_SLUG, REVIEW_HANDOFF_REQUIREMENTS, safeMergeApprovalEnabled, settingsRepos, writeSettings, type AgentSetting, type Settings } from "./settings.ts";
 import { claudeBinPath, codexBinPath, ompBinPath } from "./harness.ts";
@@ -1932,6 +1933,11 @@ export function normalizeAgentMutation(repo: string, number: number, detail: PrD
         source: isMergeMethod(method) ? "explicit" : mergeMethodSourceFor(repo, baseRef),
       };
     }
+    case "stack-link": {
+      const pullRequests = fieldValue(input, "pullRequests");
+      if (!isStackLinkList(pullRequests)) throw new Error("pullRequests must list two or more distinct pull request numbers, bottom to top");
+      return { kind: "stack-link", pullRequests };
+    }
     case "reply-to-thread": {
       const thread = reviewThreadByHandle(detail, fieldValue(input, "threadHandle"));
       const rootCommentId = thread.comments.nodes[0]?.databaseId;
@@ -2024,6 +2030,64 @@ export function normalizeAgentMutation(repo: string, number: number, detail: PrD
   }
 }
 
+async function agentStackMerge(repo: string, number: number, input: object): Promise<MutationPayload> {
+  if ("force" in input) throw new Error("a stack merge cannot bypass merge requirements");
+  const method = fieldValue(input, "method");
+  if ("method" in input && !isMergeMethod(method)) throw new Error("invalid merge method");
+  const { stack } = await lookupStack(repo, number, "user action", true);
+  if (!stack) throw new Error(`${repo}#${number} is not in a GitHub stack`);
+  const { layers, blocker } = planStackMerge(stack, number);
+  if (blocker) throw new Error(blocker);
+  return {
+    kind: "stack-merge",
+    stack: stack.number,
+    baseRef: stack.baseRef,
+    layers: layers.map((layer) => {
+      const headSha = cachedPrSnapshot(repo, layer.number)?.row.head_sha;
+      if (!headSha) throw new Error(`Read ${repo}#${layer.number} in Cockpit before merging its stack`);
+      return { number: layer.number, headSha };
+    }),
+    method: isMergeMethod(method) ? method : mergeMethodFor(repo, stack.baseRef),
+  };
+}
+
+async function handlePrStack(repo: string, number: number, url: URL, agent: boolean): Promise<Response> {
+  const format = agent ? url.searchParams.get("format") ?? "markdown" : "json";
+  if (format !== "markdown" && format !== "json") return json({ error: "format must be markdown or json" }, 400);
+  const { stack, fetchedAt } = await lookupStack(repo, number, agent ? "agent read" : "app detail", url.searchParams.get("fresh") === "1");
+  if (!stack) {
+    return format === "json" ? json({ stack: null, fetchedAt }) : new Response(`${repo}#${number} is not in a GitHub stack.\n`, {
+      headers: { "content-type": "text/markdown; charset=utf-8" },
+    });
+  }
+  const plan = planStackMerge(stack, number);
+  const mergeThrough = {
+    layers: plan.layers.map((layer) => ({ number: layer.number, headSha: layer.headSha })),
+    method: mergeMethodFor(repo, stack.baseRef),
+    blocker: plan.blocker,
+  };
+  if (format === "json") {
+    const position = stack.layers.find((layer) => layer.number === number)!.position;
+    return json({ stack: { ...stack, size: stack.layers.length, position, mergeThrough }, fetchedAt });
+  }
+  return new Response([
+    `# Stack #${stack.number} into ${stack.baseRef}`,
+    stack.url,
+    "",
+    ...stack.layers.map((layer) => [
+      `${layer.position}. #${layer.number}${layer.number === number ? " (this PR)" : ""}`,
+      layer.state === "OPEN" ? `${layer.draft ? "DRAFT" : "OPEN"} ${layer.queued ? "QUEUED" : layer.mergeState}` : layer.state,
+      `${layer.headRef} ${layer.headSha.slice(0, 7)}`,
+      layer.title,
+    ].join(" · ")),
+    "",
+    mergeThrough.blocker
+      ? `Cannot merge through #${number}: ${mergeThrough.blocker}`
+      : `Merging through #${number} lands ${mergeThrough.layers.map((layer) => `#${layer.number}`).join(", ")} in ${stack.baseRef} via ${stack.mergeQueue ? "the merge queue" : mergeThrough.method}, or nothing if GitHub rejects any layer`,
+    "",
+  ].join("\n"), { headers: { "content-type": "text/markdown; charset=utf-8" } });
+}
+
 async function handleAgentMutation(repoName: string, num: number, req: Request): Promise<Response> {
   const stored = cachedPrSnapshot(repoName, num)?.row;
   if (!stored) return json({ error: "PR is not cached yet" }, 404);
@@ -2033,7 +2097,10 @@ async function handleAgentMutation(repoName: string, num: number, req: Request):
     if (!requestBody || typeof requestBody !== "object" || Array.isArray(requestBody) || !("payload" in requestBody)) {
       throw new Error("mutation payload required");
     }
-    const payload = normalizeAgentMutation(repoName, num, detail, requestBody.payload);
+    const input = requestBody.payload;
+    const payload = input && typeof input === "object" && "kind" in input && input.kind === "stack-merge"
+      ? await agentStackMerge(repoName, num, input)
+      : normalizeAgentMutation(repoName, num, detail, input);
     const refusal = greptileRefusal(repoName, num, detail, payload);
     if (refusal) return json({ error: refusal }, 403);
     return json({ id: enqueueMutation({ repo: repoName, number: num, payload, cli: true }) }, 201);
@@ -3735,6 +3802,7 @@ async function handlePutSettings(req: Request, runtime: HttpRuntime): Promise<Re
     description_unread_dots: boolean;
     inbox_labels: string;
     whiteboard_enabled: boolean;
+    github_stacks_enabled: boolean;
     comment_links_enabled: boolean;
     conflict_editor_enabled: boolean;
     safe_merge_approval_enabled: boolean;
@@ -4718,6 +4786,7 @@ export function buildFetchHandler(port: number, dependencyOverrides: Partial<Htt
           case "jobs": return handleAgentPrJobs(repoName, num, url);
           case "logs": return handleAgentPrLogs(repoName, num, url);
           case "file": return handleAgentPrFile(repoName, num, url);
+          case "stack": return handlePrStack(repoName, num, url, true);
         }
       } else if (req.method === "GET") {
         switch (resource) {
@@ -4731,6 +4800,7 @@ export function buildFetchHandler(port: number, dependencyOverrides: Partial<Htt
           case "actions/commits": return handleActionCommits(repoName, num, url);
           case "actions/graph": return handleActionGraphs(repoName, num, url, runtime);
           case "conflicts": return handlePrConflicts(repoName, num);
+          case "stack": return handlePrStack(repoName, num, url, false);
           case "conflict-merge": return handlePrConflictMerge(repoName, num, runtime);
           case "checkout": return handleCheckout(repoName, num, url);
         }

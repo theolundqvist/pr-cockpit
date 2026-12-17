@@ -48,6 +48,7 @@
   let descriptionUnreadDots = $state(false);
   let inboxLabels = $state("off");
   let whiteboardEnabled = $state(false);
+  let githubStacksEnabled = $state(false);
   let commentLinksEnabled = $state(false);
   let restFallbackEnabled = $state(true);
   let safeMergeApprovalEnabled = $state(false);
@@ -276,6 +277,7 @@
     descriptionUnreadDots = s.description_unread_dots === true;
     inboxLabels = s.inbox_labels ?? "off";
     whiteboardEnabled = s.whiteboard_enabled === true;
+    githubStacksEnabled = s.github_stacks_enabled === true;
     commentLinksEnabled = s.comment_links_enabled === true;
     safeMergeApprovalEnabled = s.safe_merge_approval_enabled === true;
     savedSafeMergeApproval = safeMergeApprovalEnabled;
@@ -492,6 +494,7 @@
         description_unread_dots: descriptionUnreadDots,
         inbox_labels: inboxLabels,
         whiteboard_enabled: whiteboardEnabled,
+        github_stacks_enabled: githubStacksEnabled,
         comment_links_enabled: commentLinksEnabled,
         ...(safeMergeApprovalEnabled !== savedSafeMergeApproval ? { safe_merge_approval_enabled: safeMergeApprovalEnabled } : {}),
         group_drag_enabled: groupDragEnabled,
@@ -688,6 +691,14 @@
             <span class="check-text">
               <span class="check-label">Whiteboard <span class="hint">Experimental</span></span>
               <span class="hint">A personal canvas for PRs, notes and drawings. Turning it off keeps your board. Never changes GitHub or queue order.</span>
+            </span>
+          </label>
+
+          <label class="check-field settings-option field-wide">
+            <input class="check" type="checkbox" bind:checked={githubStacksEnabled} />
+            <span class="check-text">
+              <span class="check-label">GitHub stacked pull requests</span>
+              <span class="hint">Show related pull requests and merge through the selected layer.</span>
             </span>
           </label>
 

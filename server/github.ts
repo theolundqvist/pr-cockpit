@@ -30,6 +30,7 @@ import type {
   PrFileEdit,
 } from "./review.ts";
 import type { ResolvedMerge } from "./mirror.ts";
+import type { PullRequestStack } from "./stacks.ts";
 import { mockGithub, MOCK_FIXTURE_CLOCK } from "./mockGithub.ts";
 import {
   githubAuthStatus as liveGithubAuthStatus,
@@ -4623,6 +4624,106 @@ export async function postReview(repo: string, number: number, event: string, bo
 
 export async function mergePullRequest(repo: string, number: number, method: MergeMethod, sha?: string): Promise<void> {
   await restRequest("PUT", `/repos/${repo}/pulls/${number}/merge`, sha ? { merge_method: method, sha } : { merge_method: method });
+}
+
+type RawStack = {
+  number: number;
+  baseRefName: string;
+  entries: {
+    totalCount: number;
+    nodes: Array<{
+      position: number;
+      pullRequest: {
+        number: number;
+        title: string;
+        url: string;
+        state: PrState;
+        isDraft: boolean;
+        headRefName: string;
+        headRefOid: string;
+        baseRefName: string;
+        mergeStateStatus: string;
+        isInMergeQueue: boolean;
+        isMergeQueueEnabled: boolean;
+      } | null;
+    }>;
+  };
+};
+
+export async function fetchPullRequestStacks(repo: string, numbers: number[], source: GithubUsageSource): Promise<Array<PullRequestStack | null>> {
+  if (mockGithub) return numbers.map(() => null);
+  const [owner, name] = repo.split("/");
+  const data = await graphql<{ repository: Record<string, { stack: RawStack | null }> }>(`query($owner: String!, $name: String!) {
+    repository(owner: $owner, name: $name) {
+      ${numbers.map((number, index) => `pr${index}: pullRequest(number: ${number}) {
+        stack {
+          number baseRefName
+          entries(first: 100) {
+            totalCount
+            nodes {
+              position
+              pullRequest { number title url state isDraft headRefName headRefOid baseRefName mergeStateStatus isInMergeQueue isMergeQueueEnabled }
+            }
+          }
+        }
+      }`).join("\n")}
+    }
+  }`, { owner, name }, source, "PR stack", undefined, repo);
+  return numbers.map((_, index) => {
+    const stack = data.repository[`pr${index}`]!.stack;
+    if (!stack) return null;
+    const pulls = stack.entries.nodes.map((entry) => entry.pullRequest);
+    if (stack.entries.totalCount !== pulls.length || pulls.includes(null)) throw new Error(`GitHub returned an incomplete stack #${stack.number}`);
+    return {
+      number: stack.number,
+      url: `https://github.com/${repo}/stack/${stack.number}`,
+      baseRef: stack.baseRefName,
+      mergeQueue: pulls.find((pull) => pull!.baseRefName === stack.baseRefName)?.isMergeQueueEnabled ?? false,
+      layers: stack.entries.nodes.map(({ position, pullRequest }) => ({
+        position,
+        number: pullRequest!.number,
+        title: pullRequest!.title,
+        url: pullRequest!.url,
+        state: pullRequest!.state,
+        draft: pullRequest!.isDraft,
+        headRef: pullRequest!.headRefName,
+        headSha: pullRequest!.headRefOid,
+        baseRef: pullRequest!.baseRefName,
+        mergeState: pullRequest!.mergeStateStatus,
+        queued: pullRequest!.isInMergeQueue,
+      })),
+    };
+  });
+}
+
+export async function linkPullRequestStack(repo: string, pullRequests: number[], stack: number | null): Promise<void> {
+  await restRequest("POST", stack === null ? `/repos/${repo}/stacks` : `/repos/${repo}/stacks/${stack}/add`, { pull_requests: pullRequests }, repo);
+}
+
+type StackMergeResult = { existing: boolean } & (
+  | { status: "pending"; details: { message: string; uuid: string; merge_method: string; expected_head_sha: string } }
+  | { status: "merged" | "enqueued" | "failed"; details: { message: string } }
+);
+
+async function stackMergeRequest(method: string, path: string, body?: unknown): Promise<StackMergeResult> {
+  return withRepositoryCredential(undefined, quotaResource(path), restOperation(method, path), async (authentication) => {
+    const response = await githubApiResponse(method, path, { body, authentication });
+    const result = response.ok || response.status === 400 || response.status === 409
+      ? await response.clone().json().catch(() => null) as { status?: unknown; details?: { uuid?: unknown } } | null
+      : null;
+    const known = result?.status === "pending" ? typeof result.details?.uuid === "string"
+      : result?.status === "merged" || result?.status === "enqueued" || result?.status === "failed";
+    if (!known) throw await githubResponseError(`${method} ${path} failed`, response);
+    return { ...result as StackMergeResult, existing: response.status === 409 };
+  });
+}
+
+export function submitStackMerge(repo: string, number: number, sha: string, method: MergeMethod | null): Promise<StackMergeResult> {
+  return stackMergeRequest("PUT", `/repos/${repo}/pulls/${number}/merge-async`, { merge_action: "default", sha, ...(method ? { merge_method: method } : {}) });
+}
+
+export function fetchStackMergeResult(repo: string, number: number, uuid: string): Promise<StackMergeResult> {
+  return stackMergeRequest("GET", `/repos/${repo}/pulls/${number}/merge-async/${uuid}`);
 }
 
 const ENABLE_AUTO_MERGE_MUTATION = `

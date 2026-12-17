@@ -18,6 +18,7 @@ export const prefs = $state({
   descriptionUnreadDots: true,
   inboxLabels: "off",
   whiteboardEnabled: false,
+  githubStacksEnabled: false,
   commentLinksEnabled: false,
   conflictEditorEnabled: false,
   safeMergeApprovalEnabled: false,
@@ -58,6 +59,7 @@ export function setPrefs(settings) {
   prefs.descriptionUnreadDots = settings.description_unread_dots === true;
   prefs.inboxLabels = settings.inbox_labels === "dot" || settings.inbox_labels === "name" ? settings.inbox_labels : "off";
   prefs.whiteboardEnabled = settings.whiteboard_enabled === true;
+  prefs.githubStacksEnabled = settings.github_stacks_enabled === true;
   prefs.commentLinksEnabled = settings.comment_links_enabled === true;
   prefs.conflictEditorEnabled = settings.conflict_editor_enabled === true;
   prefs.safeMergeApprovalEnabled = settings.safe_merge_approval_enabled === true;

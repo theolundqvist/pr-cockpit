@@ -14,6 +14,9 @@ Usage:
   pr-cockpit comment REF --body-file FILE
   pr-cockpit reply REF THREAD --body-file FILE
   pr-cockpit merge REF [--method squash|merge|rebase] [--force]
+  pr-cockpit stack REF [--json]
+  pr-cockpit link-stack REF NUMBER...
+  pr-cockpit merge-stack REF [--method squash|merge|rebase]
   pr-cockpit COMMAND REF [COMMAND_OPTIONS]
   pr-cockpit open REF
   pr-cockpit update
@@ -29,6 +32,11 @@ Mutation commands:
   dismiss-alert        dismiss a CodeQL finding with an explicit GitHub reason
   review               submit approve, request-changes, or comment; body via --body-file
   merge                merge with the cached base snapshot; defaults to the repository method
+  link-stack           link REF and the PRs listed above it, bottom to top, into a GitHub stack,
+                       or add them on top of the stack REF starts
+  merge-stack          merge REF and every unmerged layer below it in one GitHub stack merge, or
+                       queue them where the base requires a merge queue; pins every layer to its
+                       cached head and never bypasses merge requirements
   update-branch        update the PR branch from its base
   ready-for-review     mark a draft ready
   convert-to-draft     convert the PR back to a draft
@@ -51,6 +59,7 @@ Mutation commands:
 
 Other commands:
   open REF             show the PR in the desktop app, on the tab and comment a GitHub URL names
+  stack REF            the GitHub stack REF belongs to: layers bottom to top, heads, merge states
   listen [REF]         wait for substantive cached state to change, print it, then exit;
                        exits 124 after --timeout without a change
   cache-run REF RUN_ID fetch one Actions run and retain its unsuccessful logs; REF may be OWNER/REPO
@@ -251,7 +260,7 @@ fi
 
 command="read"
 case "${1:-}" in
-  listen|runs|resolve|cache-run|comment|reply|unresolve|dismiss-alert|review|merge|update-branch|ready-for-review|convert-to-draft|close|reopen|pin|unpin|mark-ready|unmark-ready|mark-merging|unmark-merging|edit-body|edit-title|edit-base|auto-merge|cockpit-auto-merge|inline-comment|assign|unassign|request-reviewers|unrequest-reviewers|add-labels|remove-labels)
+  listen|runs|stack|resolve|cache-run|comment|reply|unresolve|dismiss-alert|review|merge|link-stack|merge-stack|update-branch|ready-for-review|convert-to-draft|close|reopen|pin|unpin|mark-ready|unmark-ready|mark-merging|unmark-merging|edit-body|edit-title|edit-base|auto-merge|cockpit-auto-merge|inline-comment|assign|unassign|request-reviewers|unrequest-reviewers|add-labels|remove-labels)
     command="$1"
     shift
     ;;
@@ -259,7 +268,7 @@ esac
 
 mutation_command=0
 case "$command" in
-  comment|reply|unresolve|dismiss-alert|review|merge|update-branch|ready-for-review|convert-to-draft|close|reopen|pin|unpin|mark-ready|unmark-ready|mark-merging|unmark-merging|edit-body|edit-title|edit-base|auto-merge|cockpit-auto-merge|inline-comment|assign|unassign|request-reviewers|unrequest-reviewers|add-labels|remove-labels)
+  comment|reply|unresolve|dismiss-alert|review|merge|link-stack|merge-stack|update-branch|ready-for-review|convert-to-draft|close|reopen|pin|unpin|mark-ready|unmark-ready|mark-merging|unmark-merging|edit-body|edit-title|edit-base|auto-merge|cockpit-auto-merge|inline-comment|assign|unassign|request-reviewers|unrequest-reviewers|add-labels|remove-labels)
     mutation_command=1
     ;;
 esac
@@ -438,6 +447,8 @@ elif [[ "$command" = "runs" ]]; then
   [[ "$ref" =~ $repo_pattern && ( "$mode" = "summary" || "$mode" = "json" || ( "$mode" = "logs" && -n "$run_id" ) ) && -z "$since" && "$comments" = "1" && -z "$run_attempt" && "${#positionals[@]}" -eq 0 ]] || usage
 elif [[ "$command" = "cache-run" ]]; then
   [[ -n "$ref" && "$mode" = "summary" && -z "$since" && "$comments" = "1" && "${#positionals[@]}" -eq 1 && "${positionals[0]}" =~ ^[1-9][0-9]*$ ]] || usage
+elif [[ "$command" = "stack" ]]; then
+  [[ -n "$ref" && ( "$mode" = "summary" || "$mode" = "json" ) && -z "$since" && "$comments" = "1" && "${#positionals[@]}" -eq 0 ]] || usage
 elif [[ "$mutation_command" = "1" ]]; then
   [[ -n "$ref" && "$mode" = "summary" && -z "$since" && "$comments" = "1" ]] || usage
 else
@@ -822,6 +833,7 @@ esac
 [[ -z "$uri_comments" ]] || comments="$uri_comments"
 [[ "$command" != "resolve" || -z "$uri_comments" ]] || usage
 [[ "$command" != "cache-run" || -z "$uri_comments" ]] || usage
+[[ "$command" != "stack" || -z "$uri_comments" ]] || usage
 [[ "$mutation_command" != "1" || -z "$uri_comments" ]] || usage
 [[ -z "$run_id" || -z "$uri_comments" ]] || usage
 [[ "$repo" =~ $repo_pattern && ! "$repo/" =~ (^|/)\.{1,2}/ ]] || usage
@@ -936,6 +948,14 @@ if [[ "$command" = "cache-run" ]]; then
   exit 0
 fi
 
+if [[ "$command" = "stack" ]]; then
+  format=markdown
+  [[ "$mode" != "json" ]] || format=json
+  curl --noproxy '*' -sS --fail-with-body --get --data-urlencode "format=$format" "$base_url/stack"
+  [[ "$mode" != "json" ]] || printf '\n'
+  exit
+fi
+
 if [[ "$mutation_command" = "1" ]]; then
   PR_COCKPIT_CLI_SESSION="$cli_session" "$bun_bin" -e '
 const [
@@ -1037,6 +1057,18 @@ try {
       uses.add("force");
       if (method && !["squash", "merge", "rebase"].includes(method)) fail("invalid merge method");
       payload = { kind: "merge", force: forceText === "1", ...(method ? { method } : {}) };
+      break;
+    case "link-stack": {
+      const above = args.map((arg) => Number(/^#?([1-9][0-9]*)$/.exec(arg)?.[1]));
+      if (above.length === 0 || above.some(Number.isNaN)) fail("link-stack requires the PR numbers above REF, bottom to top");
+      payload = { kind: "stack-link", pullRequests: [Number(numberText), ...above] };
+      break;
+    }
+    case "merge-stack":
+      exact(0, "merge-stack takes only a PR reference");
+      uses.add("method");
+      if (method && !["squash", "merge", "rebase"].includes(method)) fail("invalid merge method");
+      payload = { kind: "stack-merge", ...(method ? { method } : {}) };
       break;
     case "update-branch":
       exact(0, "update-branch takes only a PR reference");
@@ -1210,7 +1242,7 @@ try {
   if (!response.ok) fail(result?.error || `mutation enqueue failed (${response.status})`);
   if (!Number.isInteger(result?.id)) fail("mutation enqueue returned no id");
 
-  const timeout = Number(Bun.env.COCKPIT_MUTATION_TIMEOUT_MS || 120000);
+  const timeout = Number(Bun.env.COCKPIT_MUTATION_TIMEOUT_MS || (command === "merge-stack" ? 660000 : 120000));
   const deadline = Date.now() + timeout;
   const listUrl = new URL("/api/mutations", baseUrl);
   listUrl.searchParams.set("repo", repo);
@@ -1221,7 +1253,15 @@ try {
     if (!listResponse.ok) fail(list?.error || `mutation status failed (${listResponse.status})`);
     const mutation = list?.mutations?.find((candidate) => candidate.id === result.id);
     if (!mutation) {
-      console.log(JSON.stringify({ ok: true, id: result.id, kind: payload.kind }));
+      const stack = command === "merge-stack"
+        ? (await (await fetch(`${baseUrl}/stack?format=json&fresh=1`)).json().catch(() => null))?.stack
+        : undefined;
+      console.log(JSON.stringify({
+        ok: true,
+        id: result.id,
+        kind: payload.kind,
+        layers: stack?.layers.map((layer) => ({ number: layer.number, state: layer.state, queued: layer.queued })),
+      }));
       process.exit(0);
     }
     if (mutation.state === "failed") fail(mutation.error || `${payload.kind} failed`);

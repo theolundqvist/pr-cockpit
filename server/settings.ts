@@ -434,6 +434,7 @@ export interface Settings {
   description_unread_dots: boolean;
   inbox_labels: InboxLabels;
   whiteboard_enabled: boolean;
+  github_stacks_enabled: boolean;
   comment_links_enabled: boolean;
   conflict_editor_enabled: boolean;
   safe_merge_approval_enabled: boolean;
@@ -497,6 +498,7 @@ export function readSettings(): Settings {
     description_unread_dots: onUnlessOff("description_unread_dots"),
     inbox_labels: normalizeInboxLabels(getSetting("inbox_labels")),
     whiteboard_enabled: getSetting("whiteboard_enabled") === "true",
+    github_stacks_enabled: getSetting("github_stacks_enabled") === "true",
     comment_links_enabled: getSetting("comment_links_enabled") === "true",
     conflict_editor_enabled: getSetting("conflict_editor_enabled") === "true",
     safe_merge_approval_enabled: safeMergeApprovalEnabled(),
@@ -560,6 +562,7 @@ export function writeSettings(
     description_unread_dots: boolean;
     inbox_labels: string;
     whiteboard_enabled: boolean;
+    github_stacks_enabled: boolean;
     comment_links_enabled: boolean;
     conflict_editor_enabled: boolean;
     safe_merge_approval_enabled: boolean;
@@ -655,6 +658,13 @@ export function writeSettings(
     const enabled = patch.whiteboard_enabled === true ? "true" : "false";
     if (getSetting("whiteboard_enabled") !== enabled) {
       setSetting("whiteboard_enabled", enabled);
+      invalidateSettings();
+    }
+  }
+  if (patch.github_stacks_enabled !== undefined) {
+    const enabled = patch.github_stacks_enabled === true ? "true" : "false";
+    if (getSetting("github_stacks_enabled") !== enabled) {
+      setSetting("github_stacks_enabled", enabled);
       invalidateSettings();
     }
   }
