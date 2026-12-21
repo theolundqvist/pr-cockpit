@@ -23,7 +23,7 @@ async function saveJson(file, value) {
 // A fresh clone, not a worktree: developer refs, hooks, index and working files
 // must remain independent. Only the opaque runner-owned metadata authorizes reuse.
 function createLocalPrCheckout({ root, run, cloneUrl = (repo) => `https://github.com/${repo}.git` }) {
-  const git = (cwd, args, signal, allowedCodes) => run("git", ["-c", "core.hooksPath=/dev/null", "-c", "protocol.file.allow=never", "-C", cwd, ...args], { signal, allowedCodes });
+  const git = (cwd, args, signal, allowedCodes) => run("git", ["-c", "core.hooksPath=/dev/null", "-c", "protocol.file.allow=never", "-C", cwd, ...args], { signal, allowedCodes, stage: args[0] === "fetch" ? "fetch" : "checkout" });
   async function prepare({ repo, number, headSha, signal }) {
     if (!validIdentity(repo, number) || !validOid(headSha)) throw new LocalRunBlocked("The pull request identity is invalid.");
     checkSignal(signal);
@@ -42,7 +42,7 @@ function createLocalPrCheckout({ root, run, cloneUrl = (repo) => `https://github
       if (!exists) {
         temporary = await fs.mkdtemp(path.join(directory, ".clone-"));
         workPath = temporary;
-        await run("git", ["-c", "core.hooksPath=/dev/null", "clone", "--filter=blob:none", "--single-branch", "--no-tags", "--no-checkout", "--no-local", "--", cloneUrl(repo), temporary], { signal });
+        await run("git", ["-c", "core.hooksPath=/dev/null", "clone", "--filter=blob:none", "--single-branch", "--no-tags", "--no-checkout", "--no-local", "--", cloneUrl(repo), temporary], { signal, stage: "clone" });
         metadata = { repo, number, oid: null };
       } else {
         await assertIndependent(checkout, signal);

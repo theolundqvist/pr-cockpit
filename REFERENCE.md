@@ -87,6 +87,8 @@ The desktop app can run an approved GitHub PR in its own local checkout and foll
 
 The initial version supports pnpm desktop projects with an existing online-development `desktop:staging` script and the required isolation/readiness controls. Setup checks compatibility rather than guessing an online backend or running an arbitrary command. Your project's normal development tools, package-registry access and backend sign-in must already be available; the first run installs dependencies and can take several minutes.
 
+The runner executes on the computer running the desktop app, not on Cockpit's backend or an agent's workspace. For example, a Mac app connected to a Linux backend still clones, installs and launches on the Mac. Local failures identify the step, tool and exit status, with a curated explanation; raw command output and credentials are not displayed. These failures are separate from GitHub CI or hosted preview-build checks.
+
 Only one local PR runs at a time. **Stop** stops the app and following. Closing the Cockpit window keeps the runner alive; quitting Cockpit stops it. Restarting Cockpit does not execute PR code automatically. Your normal checkout and app profile stay separate, including when Cockpit reads PRs from a remote backend.
 
 Running a PR executes its code and dependency scripts on your computer. Consent is specific to the selected same-repository PR; **Follow updates** also trusts future pushes to that PR. Fork PRs are not supported. Online development is not a sandbox: actions affect the chosen development backend.

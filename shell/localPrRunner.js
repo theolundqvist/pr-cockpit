@@ -11,7 +11,7 @@ function minimalEnvironment(source = process.env) {
   }
   // Inherited NODE_OPTIONS, Electron switches, Git overrides and tokens must not
   // silently become privileges of the PR. Auth stays in local credential stores.
-  env.PATH = [...new Set([...(source.PATH || "").split(path.delimiter).filter((entry) => path.isAbsolute(entry)), ...(source.HOME ? [path.join(source.HOME, ".bun/bin"), path.join(source.HOME, ".local/share/pnpm"), path.join(source.HOME, "google-cloud-sdk/bin")] : []), "/opt/homebrew/bin", "/usr/local/bin", "/usr/bin", "/bin"])].join(path.delimiter);
+  env.PATH = [...new Set([...(source.PATH || "").split(path.delimiter).filter((entry) => path.isAbsolute(entry)), ...(source.HOME ? [path.join(source.HOME, ".bun/bin"), path.join(source.HOME, ".local/share/pnpm"), path.join(source.HOME, "Library/pnpm"), path.join(source.HOME, "google-cloud-sdk/bin")] : []), "/opt/homebrew/bin", "/usr/local/bin", "/usr/bin", "/bin"])].join(path.delimiter);
   return { ...env, GIT_TERMINAL_PROMPT: "0", GCM_INTERACTIVE: "never" };
 }
 function delay(ms, signal) {
@@ -24,26 +24,80 @@ function delay(ms, signal) {
   });
 }
 
-// Track only children created in this process; never persist or adopt a PID.
-// A process group outlives its leader, so teardown retains the group until its
-// descendants are gone rather than treating the shell's exit as a full stop.
-function commandFailure(errorCode, stderr) {
-  const error = new Error("The local command failed. Check this project's setup and try again.");
-  if (errorCode === "ENOENT") error.message = "A required local tool is missing. Install the project's pnpm, Bun and Git toolchain, then try again.";
-  else if (/401|403|unauthorized|authentication|credential|permission denied|not logged in/i.test(stderr)) error.message = "Local authentication or package access is required. Complete this project's local setup, then try again.";
-  else if (/ENOTFOUND|ECONNREFUSED|ETIMEDOUT|network|could not resolve host|connection timed out/i.test(stderr)) error.message = "A required service could not be reached. Check your connection and try again.";
+const failureStages = {
+  checkout: "Checkout preparation", clone: "Repository clone", fetch: "Pull request fetch",
+  install: "Dependency installation", native: "Native rebuild", launch: "App launch",
+};
+const failureTools = new Set(["git", "pnpm", "bun", "node", "npm", "corepack", "python3", "make", "clang", "gcloud"]);
+const failureSignals = new Set(["SIGTERM", "SIGKILL", "SIGABRT", "SIGSEGV", "SIGILL", "SIGBUS", "SIGINT", "SIGHUP", "SIGPIPE"]);
+const diagnosticBytes = 8192;
+function diagnosticTail(previous, data) {
+  const chunk = Buffer.isBuffer(data) ? data : Buffer.from(data);
+  // Copy the tail so a small view cannot retain a much larger output buffer.
+  if (chunk.length >= diagnosticBytes) return Buffer.from(chunk.subarray(-diagnosticBytes));
+  return Buffer.concat([previous.subarray(Math.max(0, previous.length + chunk.length - diagnosticBytes)), chunk]);
+}
+function commandFailure({ command, tool, stage, errorCode, code, signal, stdout = "", stderr = "", reason }) {
+  // Every displayed word comes from this allowlist, never command arguments,
+  // paths, environment or script output. The bounded tails are classifier-only.
+  const label = Object.hasOwn(failureStages, stage) ? failureStages[stage] : "Local command";
+  const toolLabel = failureTools.has(tool) ? tool : failureTools.has(command) ? command : "local tool";
+  const exit = errorCode ? (["ENOENT", "EACCES", "ENOEXEC", "EPERM"].includes(errorCode) ? errorCode : "could not start")
+    : signal ? (failureSignals.has(signal) ? signal : "terminated by signal")
+    : Number.isInteger(code) ? `exit ${code}` : "exit unavailable";
+  const text = `${stdout}\n${stderr}`.replace(/\x1b\[[0-?]*[ -/]*[@-~]/g, "");
+  const nativeTools = process.platform === "darwin" ? "macOS Command Line Tools" : "native build tools";
+  let cause = "Check this project's local setup and try again.";
+  if (reason === "overflow") cause = "A local command produced too much output to verify safely. Choose the project folder again in Settings or check this project's setup.";
+  else if (reason === "timeout") cause = "The command exceeded its time limit. Check the project's local setup and required services, then try again.";
+  else if (errorCode === "ENOENT" || /command (?:not found|[\"'][^\n]{1,160}[\"'] not found)|(?:^|\n)[^\n]{0,200}: [^\n:]{1,80}: not found|spawn[^\n]{0,160}ENOENT|env:[^\n]{0,160}No such file or directory|ERR_PNPM_NO_SCRIPT/i.test(text)) {
+    const missingTool = [...failureTools].find((name) => new RegExp(`(?:^|[\\s/"'])${name}(?:["']?\\s*:\\s*(?:(?:command )?not found|No such file or directory)|["']? not found)|spawn ${name} ENOENT`, "im").test(text));
+    cause = missingTool ? `The required ${missingTool} tool is unavailable to this script. Install it or make it available to Cockpit, then try again.`
+      : "A required local tool or package script is missing. Check the project's pnpm, Bun, Node and script prerequisites, then try again.";
+  } else if (errorCode === "EACCES" || errorCode === "EPERM" || /EACCES|EPERM|operation not permitted/i.test(text)) {
+    cause = "Local file or tool permissions prevented this step. Check access to the project and its toolchain, then try again.";
+  } else if (/terminal prompts disabled|could not read (?:Username|Password)|permission denied \(publickey\)/i.test(text) || (toolLabel === "git" && /authentication failed|could not read from remote repository|repository not found/i.test(text))) {
+    cause = "Git authentication or repository access is required. Sign in to Git for this repository on this computer, then try again; this runner cannot prompt for credentials.";
+  } else if (/permission denied/i.test(text)) {
+    cause = "Local file or tool permissions prevented this step. Check access to the project and its toolchain, then try again.";
+  } else if (/ERR_PNPM_FETCH_(?:401|403)|\b(?:401|403|E401|E403|ENEEDAUTH)\b|unauthori[sz]ed|authentication|credential|not logged in|forbidden/i.test(text)) {
+    cause = "Local authentication or package access is required. Complete this project's local registry or service sign-in, then try again.";
+  } else if (/ERR_PNPM_(?:OUTDATED_LOCKFILE|FROZEN_LOCKFILE_WITH_OUTDATED_LOCKFILE|LOCKFILE_BREAKING_CHANGE|NO_LOCKFILE)|cannot install with [\"']?frozen.lockfile|lockfile[^\n]{0,100}(?:outdated|not up.to.date|incompatible)/i.test(text)) {
+    cause = "The frozen dependency lockfile is missing, outdated or incompatible. Update and commit it with the project's required pnpm version before retrying; frozen installs remain enabled.";
+  } else if (/ERR_PNPM_(?:UNSUPPORTED_ENGINE|BAD_PM_VERSION)|EBADENGINE|unsupported engine|incompatible with[^\n]{0,100}(?:node|pnpm)|requires? (?:a )?(?:Node\.js|Node|pnpm) version|packageManager[^\n]{0,100}(?:version|configured)/i.test(text)) {
+    cause = "The local Node or pnpm version does not match this project. Install its declared toolchain versions, then try again.";
+  } else if (/ENOTFOUND|ECONNREFUSED|ETIMEDOUT|ECONNRESET|EAI_AGAIN|network|could not resolve host|connection timed out|unable to (?:access|resolve host)|certificate|SELF_SIGNED_CERT/i.test(text)) {
+    cause = "A required service could not be reached or its connection could not be verified. Check your connection, VPN and trusted certificates, then try again.";
+  } else if (/node-gyp|gyp ERR!|xcode-select: error|xcrun: error|command line tools|No Xcode|CMake Error|clang: error|fatal error:[^\n]{0,100}file not found|NODE_MODULE_VERSION|incompatible architecture|mach-o[^\n]{0,100}wrong architecture/i.test(text)) {
+    cause = `A native dependency could not build or load. Check the project's native prerequisites, ${nativeTools} and Node architecture, then rebuild and try again.`;
+  } else if (/EADDRINUSE|address already in use/i.test(text)) {
+    cause = "A required local port is already in use. Stop the conflicting app or choose the project again in Settings.";
+  } else if (/MODULE_NOT_FOUND|ERR_MODULE_NOT_FOUND|Cannot find (?:module|package)/i.test(text)) {
+    cause = "A required app dependency could not be loaded. Check the project's dependency installation and build steps, then try again.";
+  } else if (/couldn.t find remote ref|not our ref/i.test(text)) {
+    cause = "The requested pull request revision is unavailable from the repository. Refresh the pull request and try again.";
+  } else if (stage === "native") {
+    cause = `The project's native rebuild did not complete. Check its native prerequisites and ${nativeTools}, then try again.`;
+  } else if (stage === "launch") {
+    cause = "The desktop app stopped before it could keep running. Check the project's launch prerequisites and local service setup, then try again.";
+  }
+  const error = new Error(`${label} failed (${toolLabel}, ${exit}). ${cause}`);
   error.localRunSafe = true;
   return error;
 }
+// Track only children created in this process; never persist or adopt a PID.
+// A process group outlives its leader, so teardown retains the group until its
+// descendants are gone rather than treating the shell's exit as a full stop.
 function createOwnedProcesses({ env = minimalEnvironment(), killGraceMs = 1500, maxOutputBytes = 16 * 1024 * 1024, spawnProcess = spawn } = {}) {
   const children = new Set();
-  function launch(command, args, { cwd, signal, extraEnv = {}, capture = false } = {}) {
+  function launch(command, args, { cwd, signal, extraEnv = {}, capture = false, stage, tool } = {}) {
     signal?.throwIfAborted();
     const child = spawnProcess(command, args, { cwd, env: { ...env, ...extraEnv }, detached: process.platform !== "win32", stdio: ["ignore", "pipe", "pipe"], windowsHide: true });
     let output = "";
     let outputBytes = 0;
     let outputExceeded = false;
-    let stderr = "";
+    let diagnosticStdout = Buffer.alloc(0);
+    let diagnosticStderr = Buffer.alloc(0);
     let errorCode = null;
     let settled = false;
     let resolveExit;
@@ -51,6 +105,7 @@ function createOwnedProcesses({ env = minimalEnvironment(), killGraceMs = 1500, 
     const record = { child, exited, get settled() { return settled; }, get stdout() { return output; }, stopping: null };
     children.add(record);
     child.stdout?.on("data", (data) => {
+      if (!settled) diagnosticStdout = diagnosticTail(diagnosticStdout, data);
       if (!capture || outputExceeded) return;
       outputBytes += data.length;
       if (outputBytes > maxOutputBytes) {
@@ -60,24 +115,24 @@ function createOwnedProcesses({ env = minimalEnvironment(), killGraceMs = 1500, 
     });
     // Raw scripts and tool errors can contain credentials. Do not send them to
     // renderer logs or persist them; status messages describe the failed phase.
-    child.stderr?.on("data", (data) => { stderr = (stderr + data.toString()).slice(-8192); });
-    function finish(code) {
+    child.stderr?.on("data", (data) => { if (!settled) diagnosticStderr = diagnosticTail(diagnosticStderr, data); });
+    function finish(code, exitSignal) {
       if (settled) return;
       settled = true;
       signal?.removeEventListener("abort", cancel);
-      const failure = commandFailure(errorCode, stderr);
-      if (outputExceeded) failure.message = "A local command produced too much output to verify safely. Choose the project folder again in Settings or check this project's setup.";
-      resolveExit({ code: code ?? -1, stdout: output, failure, outputExceeded });
-      stderr = "";
+      const failure = commandFailure({ command, tool, stage, errorCode, code, signal: exitSignal, stdout: diagnosticStdout.toString(), stderr: diagnosticStderr.toString(), reason: outputExceeded ? "overflow" : undefined });
+      resolveExit({ code: code ?? -1, signal: exitSignal, stdout: output, failure, outputExceeded });
+      diagnosticStdout = Buffer.alloc(0);
+      diagnosticStderr = Buffer.alloc(0);
     }
     child.once("error", (error) => { errorCode = error.code; finish(-1); });
-    child.once("exit", (code) => {
+    child.once("exit", (code, exitSignal) => {
       // Captured commands must drain stdout before their result can be trusted.
       // Kill lingering descendants now so inherited pipes cannot delay close.
       if (capture) void terminate(record);
-      else finish(code);
+      else finish(code, exitSignal);
     });
-    child.once("close", (code) => finish(code));
+    child.once("close", (code, exitSignal) => finish(code, exitSignal));
     function cancel() { void terminate(record); }
     signal?.addEventListener("abort", cancel, { once: true });
     if (signal?.aborted) cancel();
@@ -115,11 +170,14 @@ function createOwnedProcesses({ env = minimalEnvironment(), killGraceMs = 1500, 
   }
   async function run(command, args, options = {}) {
     const record = launch(command, args, { ...options, capture: true });
-    const deadline = setTimeout(() => { void terminate(record); }, options.timeoutMs ?? 15 * 60_000);
+    let timedOut = false;
+    const deadline = setTimeout(() => { timedOut = true; void terminate(record); }, options.timeoutMs ?? 15 * 60_000);
     try {
       const result = await record.exited;
       options.signal?.throwIfAborted();
-      if (result.outputExceeded || !(options.allowedCodes || [0]).includes(result.code)) throw result.failure;
+      if (result.outputExceeded) throw result.failure;
+      if (timedOut) throw commandFailure({ command, tool: options.tool, stage: options.stage, code: result.code, signal: result.signal, reason: "timeout" });
+      if (!(options.allowedCodes || [0]).includes(result.code)) throw result.failure;
       return result;
     } finally { clearTimeout(deadline); await terminate(record); }
   }
@@ -214,10 +272,10 @@ function createLocalPrRunner({ root, profile, resolveTarget, onStatus = () => {}
     const manifest = JSON.parse(await fs.readFile(path.join(prepared.path, "package.json"), "utf8"));
     if (typeof manifest.scripts?.[profile.script] !== "string") throw new LocalRunBlocked("This revision no longer has the approved desktop:staging script.");
     await fs.access(path.join(prepared.path, "pnpm-lock.yaml"));
-    const commandOptions = { cwd: prepared.path, signal };
+    const commandOptions = { cwd: prepared.path, signal, tool: "pnpm" };
     if (prepared.needsInstall) {
       publish({ state: "installing", message: "Installing frozen dependencies for this revision…" });
-      await processes.run("pnpm", ["install", "--frozen-lockfile"], commandOptions);
+      await processes.run("pnpm", ["install", "--frozen-lockfile"], { ...commandOptions, stage: "install" });
       fence(id, signal);
       await prepared.installed();
     }
@@ -225,7 +283,7 @@ function createLocalPrRunner({ root, profile, resolveTarget, onStatus = () => {}
     if (profile.nativeRebuildScript === "native:rebuild" && (prepared.needsInstall || prepared.needsNativeRebuild)) {
       publish({ state: "installing", message: "Preparing native dependencies for this revision…" });
       if (typeof manifest.scripts?.[profile.nativeRebuildScript] !== "string") throw new LocalRunBlocked("This revision no longer has the approved native rebuild script.");
-      await processes.run("pnpm", ["--config.enable-pre-post-scripts=false", "run", profile.nativeRebuildScript], commandOptions);
+      await processes.run("pnpm", ["--config.enable-pre-post-scripts=false", "run", profile.nativeRebuildScript], { ...commandOptions, stage: "native" });
       fence(id, signal);
       await prepared.rebuilt();
     }
@@ -237,14 +295,18 @@ function createLocalPrRunner({ root, profile, resolveTarget, onStatus = () => {}
     if (!(await checkPort(profile.readinessUrl, signal))) throw new LocalRunBlocked("The selected local development port is already in use. Stop that app or choose the project again.");
     fence(id, signal);
     publish({ state: "starting", message: "Starting the native app and waiting for its local development server…" });
-    const child = processes.launch("pnpm", ["--config.enable-pre-post-scripts=false", "run", profile.script], { ...commandOptions, extraEnv: profile.env || {} });
+    const child = processes.launch("pnpm", ["--config.enable-pre-post-scripts=false", "run", profile.script], { ...commandOptions, stage: "launch", extraEnv: profile.env || {} });
     runtime = child;
     const deadline = Date.now() + readyTimeoutMs;
     while (true) {
       fence(id, signal);
       if (child.settled) throw (await child.exited).failure;
       if (await probeReady(profile.readinessUrl, signal)) break;
-      if (Date.now() >= deadline) throw new Error("Local server did not become ready");
+      if (Date.now() >= deadline) {
+        const error = new Error("App launch did not become ready (pnpm is still running). Check the project's local development server and launch prerequisites, then try again.");
+        error.localRunSafe = true;
+        throw error;
+      }
       await delay(200, signal);
     }
     fence(id, signal);

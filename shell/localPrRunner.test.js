@@ -74,10 +74,10 @@ const args=process.argv.slice(2);
 const mark=(name)=>fs.appendFileSync(path.join(control,name),'x');
 if(args.includes('install')){
   mark('installs');
-  if(fs.existsSync(path.join(control,'fail-install'))){fs.unlinkSync(path.join(control,'fail-install'));console.error('401 private-registry-token=secret-value');process.exit(1);}
+  if(fs.existsSync(path.join(control,'fail-install'))){fs.unlinkSync(path.join(control,'fail-install'));console.log('ERR_PNPM_FETCH_401 private-registry-token=secret-value');process.exit(1);}
   if(fs.existsSync(path.join(control,'hold-install')))setInterval(()=>{},1000);
   else fs.mkdirSync('node_modules',{recursive:true});
-}else if(args.includes('native:rebuild')){mark('rebuilds');}
+}else if(args.includes('native:rebuild')){mark('rebuilds');if(fs.existsSync(path.join(control,'fail-native'))){console.log('gyp ERR! build error /private/fixture-source secret-value');process.exit(2);}}
 else {
   mark('starts');
   if(fs.existsSync(path.join(control,'spawn-descendant'))){
@@ -85,7 +85,7 @@ else {
     fs.writeFileSync(path.join(control,'descendant-pid'),String(child.pid));child.unref();
     setInterval(()=>{if(fs.existsSync(path.join(control,'exit-leader')))process.exit(0)},20);
   }
-  if(fs.existsSync(path.join(control,'fail-start')))process.exit(1);
+  if(fs.existsSync(path.join(control,'fail-start'))){console.log('sh: bun: command not found /private/fixture-source secret-value');process.exit(127);}
   if(fs.existsSync(path.join(control,'hold-start')))setInterval(()=>{},1000);
   else { const server=http.createServer((req,res)=>{res.end('ready')});server.listen(Number(process.env.FIXTURE_PORT),'127.0.0.1'); }
 }
@@ -284,7 +284,7 @@ describe("local execution consent and lifecycle", () => {
   test("failed dependency install retries even after checkout SHA advances, without leaking logs", async () => {
     const f = await fixture(); f.flag("fail-install");
     const failure = await f.start();
-    expect(failure.state).toBe("failed"); expect(failure.message).toContain("authentication");
+    expect(failure.state).toBe("failed"); expect(failure.message).toContain("Dependency installation failed (pnpm, exit 1)"); expect(failure.message).toContain("authentication");
     expect(JSON.stringify(f.states)).not.toContain("secret-value");
     expect((await f.start()).state).toBe("running"); expect(f.count("installs")).toBe(2);
   });
@@ -294,7 +294,9 @@ describe("local execution consent and lifecycle", () => {
     expect(first).toBe(second); expect((await first).state).toBe("running");
     await f.start(); expect(f.count("starts")).toBe(1);
     await f.runner.stop(); f.flag("hold-start");
-    expect((await f.start()).state).toBe("failed");
+    const failure = await f.start();
+    expect(failure.state).toBe("failed");
+    expect(failure.message).toContain("App launch did not become ready (pnpm is still running)");
   });
 
   test("does not mistake an unrelated occupied port for readiness", async () => {
@@ -324,6 +326,8 @@ describe("local execution consent and lifecycle", () => {
     const env = minimalEnvironment({ PATH: "/bin:.:relative", HOME: "/tmp/home", GH_TOKEN: "private", AWS_SECRET_ACCESS_KEY: "private", NODE_OPTIONS: "--require=/tmp/injection.js", GIT_CONFIG_GLOBAL: "/tmp/injection" });
     expect(env.GH_TOKEN).toBeUndefined(); expect(env.AWS_SECRET_ACCESS_KEY).toBeUndefined(); expect(env.NODE_OPTIONS).toBeUndefined(); expect(env.GIT_CONFIG_GLOBAL).toBeUndefined();
     expect(env.PATH.split(path.delimiter)).not.toContain("."); expect(env.PATH).toContain("/tmp/home/.bun/bin");
+    expect(env.PATH.split(path.delimiter)).toContain("/tmp/home/Library/pnpm");
+    expect(env.PATH.split(path.delimiter)).toContain("/tmp/home/.local/share/pnpm");
   });
 
   test("fails closed rather than trusting truncated command output", async () => {
@@ -348,5 +352,115 @@ describe("local execution consent and lifecycle", () => {
         return /\) Z /.test(stat);
       } catch { return true; }
     });
+  });
+});
+
+
+describe("private local command diagnostics", () => {
+  function owned(options = {}) {
+    const processes = createOwnedProcesses({ killGraceMs: 80, ...options });
+    cleanups.push(() => processes.stop());
+    return processes;
+  }
+  async function failure(promise) {
+    const error = await promise.then(() => { throw new Error("Expected command to fail"); }, (error) => error);
+    expect(error.localRunSafe).toBe(true);
+    return error.message;
+  }
+  const cases = [
+    ["package authentication", "ERR_PNPM_FETCH_401 GET https://registry.example.test/private: Unauthorized", "install", "pnpm", "authentication or package access"],
+    ["package forbidden", "ERR_PNPM_FETCH_403 Forbidden", "install", "pnpm", "authentication or package access"],
+    ["lockfile", "ERR_PNPM_OUTDATED_LOCKFILE Cannot install with frozen-lockfile", "install", "pnpm", "frozen dependency lockfile"],
+    ["engine", "ERR_PNPM_UNSUPPORTED_ENGINE Unsupported environment", "install", "pnpm", "Node or pnpm version"],
+    ["native build", "gyp ERR! build error", "native", "pnpm", "native dependency could not build or load"],
+    ["nested missing Bun", "sh: bun: command not found", "install", "pnpm", "required bun tool is unavailable"],
+    ["nested missing Node", "env: node: No such file or directory", "launch", "pnpm", "required node tool is unavailable"],
+    ["nested missing unknown tool", "sh: private-tool-sentinel: command not found", "launch", "pnpm", "required local tool or package script is missing"],
+    ["disabled Git prompts", "fatal: could not read Username for 'https://github.com': terminal prompts disabled", "clone", "git", "Git authentication or repository access"],
+    ["SSH authentication", "git@example.test: Permission denied (publickey).", "fetch", "git", "Git authentication or repository access"],
+    ["filesystem permissions", "sh: /private/fixture-source: Permission denied", "launch", "pnpm", "Local file or tool permissions"],
+    ["network", "fatal: Could not resolve host: example.test", "fetch", "git", "required service could not be reached"],
+    ["app module", "Error: Cannot find module '/private/fixture-source/app.js'", "launch", "pnpm", "required app dependency could not be loaded"],
+    ["app port", "Error: listen EADDRINUSE: address already in use", "launch", "pnpm", "local port is already in use"],
+  ];
+  test.each(cases)("classifies %s from either bounded stream, never displaying its text", async (_name, text, stage, tool, expected) => {
+    const processes = owned();
+    for (const stream of ["stdout", "stderr"]) {
+      const output = `\x1b[31m${text}\x1b[0m\nPRIVATE_TOKEN=secret-sentinel /private/fixture-source https://user:password-sentinel@example.test/private\n`;
+      const script = `process.${stream}.write(${JSON.stringify(output)}, () => {process.exitCode=23});`;
+      const message = await failure(processes.run(process.execPath, ["-e", script], { stage, tool, extraEnv: { PRIVATE_TOKEN: "environment-sentinel" } }));
+      expect(message).toContain(`(${tool}, exit 23)`);
+      expect(message).toContain(expected);
+      for (const hidden of ["secret-sentinel", "fixture-source", "password-sentinel", "example.test", "private-tool-sentinel", "environment-sentinel", script, process.execPath]) expect(message).not.toContain(hidden);
+    }
+  });
+
+  test.each([
+    ["native", "Native rebuild failed (pnpm, exit 2)", "native"],
+    ["start", "App launch failed (pnpm, exit 127)", "bun"],
+  ])("runner publishes useful private %s failures", async (flag, expected, cause) => {
+    const f = await fixture(); f.flag(`fail-${flag}`);
+    const result = await f.start();
+    expect(result.state).toBe("failed"); expect(result.followUpdates).toBe(false);
+    expect(result.message).toContain(expected); expect(result.message).toContain(cause);
+    expect(JSON.stringify(f.states)).not.toContain("secret-value");
+    expect(JSON.stringify(f.states)).not.toContain("fixture-source");
+    if (flag === "native") expect(f.count("starts")).toBe(0);
+  });
+
+  test("unknown process output and metadata remain generic, without invented diagnoses", async () => {
+    const processes = owned();
+    const message = await failure(processes.run(process.execPath, ["-e", "console.log('ERR_PNPM_RECURSIVE_EXEC_FIRST_FAIL private-command-sentinel --frozen-lockfile');process.exitCode=7"], { stage: "private-stage-sentinel", tool: "private-tool-sentinel" }));
+    expect(message).toBe("Local command failed (local tool, exit 7). Check this project's local setup and try again.");
+    const repository = await failure(processes.run(process.execPath, ["-e", "console.log('repository not found');process.exitCode=7"], { stage: "install", tool: "pnpm" }));
+    expect(repository).not.toContain("Git authentication");
+  });
+
+  test("missing executable reports a safe tool, stage and spawn code, not its path", async () => {
+    const processes = owned();
+    const missing = path.join(sandbox(), "private-command-sentinel");
+    const message = await failure(processes.run(missing, [], { stage: "clone", tool: "git" }));
+    expect(message).toContain("Repository clone failed (git, ENOENT)");
+    expect(message).toContain("missing"); expect(message).not.toContain(missing);
+  });
+
+  test("stderr cannot evict stdout diagnostics and only recent bounded tails are classified", async () => {
+    const processes = owned();
+    const message = await failure(processes.run(process.execPath, ["-e", "process.stdout.write('ERR_PNPM_OUTDATED_LOCKFILE');process.stderr.write('x'.repeat(100000),()=>{process.exitCode=9})"], { stage: "install", tool: "pnpm" }));
+    expect(message).toContain("frozen dependency lockfile");
+    const expired = await failure(processes.run(process.execPath, ["-e", "process.stdout.write('ERR_PNPM_FETCH_401'+ 'x'.repeat(20000),()=>{process.exitCode=9})"], { stage: "install", tool: "pnpm" }));
+    expect(expired).not.toContain("authentication");
+    expect(expired).toContain("Dependency installation failed (pnpm, exit 9)");
+  });
+
+  test("classifier joins markers split between process output chunks", async () => {
+    const processes = owned();
+    const message = await failure(processes.run(process.execPath, ["-e", "process.stdout.write('ERR_PNPM_OUTDATED_');setTimeout(()=>{process.stdout.write('LOCKFILE');process.exitCode=1},30)"], { stage: "install", tool: "pnpm" }));
+    expect(message).toContain("frozen dependency lockfile");
+  });
+
+  test("non-captured app stdout is classified without becoming retained command output or hitting capture limits", async () => {
+    const processes = owned({ maxOutputBytes: 32 });
+    const child = processes.launch(process.execPath, ["-e", "process.stdout.write('x'.repeat(100000)+'\\nsh: bun: command not found',()=>{process.exitCode=127})"], { stage: "launch", tool: "pnpm" });
+    const result = await child.exited;
+    expect(result.failure.message).toContain("App launch failed (pnpm, exit 127)");
+    expect(result.failure.message).toContain("required bun tool is unavailable");
+    expect(result.stdout).toBe(""); expect(child.stdout).toBe(""); expect(result.outputExceeded).toBe(false);
+  });
+
+  test("command timeout is explicit and allowed exit codes still work", async () => {
+    const processes = owned();
+    const message = await failure(processes.run(process.execPath, ["-e", "setInterval(()=>{},1000)"], { stage: "install", tool: "pnpm", timeoutMs: 80 }));
+    expect(message).toContain("Dependency installation failed (pnpm,");
+    expect(message).toContain("time limit");
+    const result = await processes.run(process.execPath, ["-e", "process.stdout.write('complete output');process.exitCode=1"], { stage: "checkout", tool: "git", allowedCodes: [0, 1] });
+    expect(result.code).toBe(1); expect(result.stdout).toBe("complete output");
+  });
+
+  test.skipIf(process.platform === "win32")("reports terminating signals separately from exit codes", async () => {
+    const processes = owned();
+    const message = await failure(processes.run(process.execPath, ["-e", "process.kill(process.pid,'SIGTERM')"], { stage: "native", tool: "pnpm" }));
+    expect(message).toContain("Native rebuild failed (pnpm, SIGTERM)");
+    expect(message).not.toContain("exit -1");
   });
 });
