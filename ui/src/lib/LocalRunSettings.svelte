@@ -8,6 +8,7 @@
   let busy = $state(false);
   let error = $state("");
   let mounted = true;
+  let projectLaunch = $derived(settings?.launchMode === "project");
 
   async function update(action) {
     busy = true;
@@ -37,14 +38,16 @@
         data-event="local-run-enable" onchange={(event) => update(() => localRun.setEnabled(event.currentTarget.checked))} />
       <span class="copy">
         <span class="title">Run PRs locally <span class="device">This device · saved immediately</span></span>
-        <span class="hint">Launch trusted PRs in a separate desktop development checkout. Your working folder stays untouched.</span>
+        <span class="hint">{projectLaunch ? "Use your chosen project folder on this computer and switch to the PR’s named branch. Local edits block switching or updating." : "Launch trusted PRs in a separate desktop development checkout. Your working folder stays untouched."}</span>
       </span>
     </label>
     {#if settings?.enabled}
       <div class="setup">
         <div class="project">
           <span>{settings.configured ? settings.projectName || "Project connected" : "Choose your project folder"}</span>
-          <span class="hint">{settings.configured ? "Ready for Run locally on same-repository PRs. Turning this off stops the local run." : "Choose an existing checkout with a desktop:staging development script. Nothing runs until you confirm on a PR."}</span>
+          <span class="hint">{settings.configured
+            ? projectLaunch ? "Runs desktop:staging with your existing dependencies. Turning this off stops the local run." : "Ready for Run locally on same-repository PRs. Turning this off stops the local run."
+            : projectLaunch ? "Choose the checkout you use in Terminal, with a desktop:staging script. Nothing runs until you confirm on a PR." : "Choose an existing checkout with a desktop:staging development script. Nothing runs until you confirm on a PR."}</span>
         </div>
         <button type="button" disabled={busy} data-event="local-run-configure" onclick={() => update(() => localRun.configure())}>
           {busy ? "Working…" : settings.configured ? "Change folder…" : "Choose folder…"}

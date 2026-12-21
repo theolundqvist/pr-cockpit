@@ -79,21 +79,25 @@ The hosted relay delivers change notices and Actions status, not PR bodies or jo
 
 ## Run a PR locally
 
-The desktop app can run an approved GitHub PR in its own local checkout and follow new pushes. It is off by default, machine-local, and unavailable in a browser or an older running desktop shell.
+The desktop app can switch your **existing local project folder** to an approved PR's named branch and launch it there. It is off by default, machine-local, and unavailable in a browser or an older running desktop shell.
 
-1. In **Settings → Workspace**, enable **Run PRs locally** and choose your existing project folder once.
+1. In **Settings → Workspace**, enable **Run PRs locally** and choose the project folder you normally use.
 2. Open a PR from that repository and click **Run locally**.
-3. Approve the named PR. Enable **Follow updates** if you want subsequent pushes to restart the app automatically.
+3. Confirm the folder, branch and PR in the native dialog. Enable **Follow updates** if you want subsequent pushes to update that folder and restart the app automatically.
 
-The initial version supports pnpm desktop projects with an existing online-development `desktop:staging` script and the required isolation/readiness controls. Setup checks compatibility rather than guessing an online backend or running an arbitrary command. Your project's normal development tools, package-registry access and backend sign-in must already be available; the first run installs dependencies and can take several minutes.
+Your normal console and agents now see that same folder and branch. Cockpit does **not** make a separate clone, reinstall dependencies or force a native rebuild. The project must already have a working development setup. Existing users of the earlier isolated runner are asked for this new permission on their next run; old managed checkouts are preserved, not deleted or copied over the project folder.
 
-The runner executes on the computer running the desktop app, not on Cockpit's backend or an agent's workspace. For example, a Mac app connected to a Linux backend still clones, installs and launches on the Mac. Local failures identify the step, tool and exit status, with a curated explanation; raw command output and credentials are not displayed. These failures are separate from GitHub CI or hosted preview-build checks.
+The initial version supports pnpm desktop projects with an existing online-development `desktop:staging` script and the required isolation/readiness controls. Setup checks compatibility rather than guessing an online backend or running an arbitrary command. Your normal development tools, package-registry access and backend sign-in must already be available. Reusing the folder does not fix missing or incompatible native binaries; project setup remains under your control.
 
-Only one local PR runs at a time. **Stop** stops the app and following. Closing the Cockpit window keeps the runner alive; quitting Cockpit stops it. Restarting Cockpit does not execute PR code automatically. Your normal checkout and app profile stay separate, including when Cockpit reads PRs from a remote backend.
+The runner executes on the computer running the desktop app, not on Cockpit's backend or an agent's workspace. For example, a Mac app connected to a Linux backend switches and launches the **Mac's folder**. Local failures identify the step, tool and exit status, with a curated explanation; raw command output and credentials are not displayed. These failures are separate from GitHub CI or hosted preview-build checks.
 
-Running a PR executes its code and dependency scripts on your computer. Consent is specific to the selected same-repository PR; **Follow updates** also trusts future pushes to that PR. Fork PRs are not supported. Online development is not a sandbox: actions affect the chosen development backend.
+Only one local PR runs at a time. **Stop** stops the app and following but leaves the chosen branch checked out for your console. Closing the Cockpit window keeps the runner alive; quitting Cockpit stops it. Restarting Cockpit does not execute PR code automatically. The development app still uses isolated app data and a dedicated local port; it does not take over a process started from your console.
 
-A dirty checkout, local commits, a force-push, changed PR source, closed PR, missing tools, or an installation/start failure pauses the runner with a message. Cockpit never resets, stashes or cleans your changes to continue. To recover without a terminal, open **Settings → Workspace**, choose **Change folder…**, and select the same project again. This creates a fresh checkout and keeps the previous checkout and app data. Updates use a controlled restart, not a signed build; they are not instantaneous and may require dependency installation.
+Running a PR executes its code on your computer. Consent is specific to the named folder and same-repository PR; **Follow updates** also permits later pushes to update that folder and execute automatically. Fork PRs are not supported. Online development is not a sandbox: actions affect the chosen development backend.
+
+Branch switches and fast-forwards require a clean working tree. When the folder is already on the exact PR branch and commit, **Run locally** can include your uncommitted edits and labels them as local changes. Cockpit never resets, stashes, cleans, force-switches or overwrites ignored files to continue. Local commits, divergent history, an externally changed branch, changed PR source, a closed PR, or a startup failure stop following with an explanation. Handle your edits in your normal project workflow, then click **Run locally** again; selecting the folder again does not discard or repair them.
+
+Following uses controlled restarts, not signed builds. If an update changes dependencies, native inputs or toolchain configuration, following pauses before applying it instead of installing or rebuilding your working project automatically. Review and prepare that update in your normal project workflow before running again.
 
 UI examples: [PR before](docs/screenshots/local-run-pr-before.png) · [PR running](docs/screenshots/local-run-pr-running.png) · [Settings before](docs/screenshots/local-run-settings-before.png) · [Settings enabled](docs/screenshots/local-run-settings-after.png).
 

@@ -165,3 +165,32 @@ test("explicit reconfiguration allocates a fresh checkout generation while retai
   store.save({ enabled: true, profile: second });
   expect(createLocalRunProfileStore(f.root).read().profile.checkoutId).toBe(second.checkoutId);
 });
+
+
+test("persisted project mode preserves the selected folder and isolation; old profiles remain unmigrated", async () => {
+  const f = fixture();
+  const profile = await f.inspect();
+  const store = createLocalRunProfileStore(f.root);
+  store.save({ enabled: true, profile });
+  const legacy = createLocalRunProfileStore(f.root);
+  expect(legacy.read().profile).toEqual(profile);
+  expect(legacy.read().profile.checkoutMode).toBeUndefined();
+  const project = { ...profile, checkoutMode: "project" };
+  store.save({ enabled: true, profile: project });
+  const saved = createLocalRunProfileStore(f.root);
+  expect(saved.read().profile).toEqual(project);
+  expect(saved.settings()).toEqual({ enabled: true, configured: true, projectName: profile.repo, checkoutMode: "project" });
+  expect(JSON.stringify(saved.settings())).not.toContain(f.source);
+  expect(() => validateCheckoutProfile(project, f.source)).not.toThrow();
+  expect(() => store.save({ enabled: true, profile: { ...profile, checkoutMode: "anything" } })).toThrow();
+});
+
+test("project-mode setup drift retains contract checks without advising a new checkout", async () => {
+  const f = fixture();
+  const profile = { ...await f.inspect(), checkoutMode: "project" };
+  const desktopFile = path.join(f.source, "desktop/package.json");
+  const desktop = JSON.parse(fs.readFileSync(desktopFile, "utf8"));
+  desktop.scripts.dev = "bun scripts/other-desktop.ts";
+  fs.writeFileSync(desktopFile, JSON.stringify(desktop));
+  expect(() => validateCheckoutProfile(profile, f.source)).toThrow("review the staging launch and isolation settings");
+});

@@ -18,7 +18,7 @@ function setupError(message = SETUP_HELP) {
 function githubRepo(remote) {
   if (typeof remote !== "string") return null;
   // Extract only the repository identity; never persist the origin credentials.
-  // The runner authenticates its own canonical clone, not this source URL.
+  // Authentication remains in Git; profiles retain only this identity.
   const value = remote.trim();
   if (/[\x00-\x20\x7f\\]/.test(value)) return null;
   const source = value.match(/^https:\/\/(?:[^/@?#\s\\]+@)?github\.com(?::443)?\/(.+)$/i)
@@ -154,7 +154,9 @@ function validateCheckoutProfile(profile, checkoutPath) {
   const { variables, nativeRebuildScript, backendHost, launchFingerprint } = projectContract(checkoutPath);
   if (profile.packageManager !== "pnpm" || profile.script !== SCRIPT || profile.backendHost !== backendHost || profile.launchFingerprint !== launchFingerprint || nativeRebuildScript !== profile.nativeRebuildScript
     || Object.values(variables).some((key) => !(key in (profile.env || {})))) {
-    throw setupError("The PR changed its local development setup. Stop and choose the project folder again before running it.");
+    throw setupError(profile.checkoutMode === "project"
+      ? "The PR changed its local development setup. Stop and review the staging launch and isolation settings, then choose this same folder again in Local PR run settings."
+      : "The PR changed its local development setup. Stop and choose the project folder again before running it.");
   }
 }
 
@@ -162,7 +164,8 @@ function validStoredProfile(profile, root) {
   if (!profile || !/^[a-f0-9]{8}-[a-f0-9]{4}-4[a-f0-9]{3}-[89ab][a-f0-9]{3}-[a-f0-9]{12}$/.test(profile.checkoutId || "") || !path.isAbsolute(profile.sourcePath || "") || githubRepo(`https://github.com/${profile.repo}`) !== profile.repo
     || profile.script !== SCRIPT || profile.packageManager !== "pnpm"
     || typeof profile.backendHost !== "string" || !/^[a-z0-9.-]+(?::[0-9]+)?$/i.test(profile.backendHost) || !/^[a-f0-9]{64}$/.test(profile.launchFingerprint || "")
-    || (profile.nativeRebuildScript !== undefined && profile.nativeRebuildScript !== "native:rebuild")) return false;
+    || (profile.nativeRebuildScript !== undefined && profile.nativeRebuildScript !== "native:rebuild")
+    || (profile.checkoutMode !== undefined && profile.checkoutMode !== "project")) return false;
   const entries = Object.entries(profile.env || {});
   if (entries.length !== 4) return false;
   let port;
@@ -192,7 +195,7 @@ function createLocalRunProfileStore(root) {
   }
   return {
     read: () => current,
-    settings: () => ({ enabled: current.enabled, configured: !!current.profile, ...(current.profile ? { projectName: current.profile.repo } : {}), ...(error ? { error } : {}) }),
+    settings: () => ({ enabled: current.enabled, configured: !!current.profile, ...(current.profile ? { projectName: current.profile.repo } : {}), ...(current.profile?.checkoutMode ? { checkoutMode: current.profile.checkoutMode } : {}), ...(error ? { error } : {}) }),
     save(next) {
       if (typeof next.enabled !== "boolean" || (next.profile !== null && !validStoredProfile(next.profile, root))) throw setupError("Invalid local run settings. Choose the project folder again.");
       try {

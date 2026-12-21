@@ -1,5 +1,5 @@
 const { test, expect } = require("bun:test");
-const { createTargetResolver, createLocalRunService, registerLocalRunIpc, trustedSender } = require("./localRunIpc");
+const { localRunConfirmation, createTargetResolver, createLocalRunService, registerLocalRunIpc, trustedSender } = require("./localRunIpc");
 
 const oid = "a".repeat(40);
 function target(overrides = {}) { return { repo: "example/project", number: 7, headSha: oid, headRef: "feature", headRepo: "example/project", author: "contributor", viewer: "backend-user", state: "OPEN", ...overrides }; }
@@ -69,7 +69,10 @@ test("IPC permits only owned main frames on exact backend origin", () => {
 
 function serviceFixture(options = {}) {
   const calls = [];
-  const profile = { repo: "example/project", sourcePath: "/developer/checkout", checkoutId: "12345678-1234-4123-a123-123456789abc" };
+  const profile = { repo: "example/project", sourcePath: "/developer/checkout", checkoutId: "12345678-1234-4123-a123-123456789abc",
+    script: "desktop:staging", packageManager: "pnpm", backendHost: "api.staging.example.test", launchFingerprint: "a".repeat(64),
+    readinessUrl: "http://127.0.0.1:48765/", nativeRebuildScript: "native:rebuild",
+    env: { EXAMPLE_DEV_USER_DATA_PATH: "/local/shell/local-run/app-data", EXAMPLE_DEV_INSTANCE_ID: "cockpit-local-run", EXAMPLE_RENDERER_DEV_PORT: "48765", EXAMPLE_DESKTOP_BACKEND_TARGET: "real" } };
   let settings = { enabled: false, profile: null };
   const store = {
     read: () => settings,
@@ -102,7 +105,7 @@ const start = { repo: "example/project", number: 7, consent: true, followUpdates
 
 test("disabled feature does no background work and never creates a runner on launch", async () => {
   const f = serviceFixture();
-  expect(f.service.getSettings()).toEqual({ enabled: false, configured: false });
+  expect(f.service.getSettings()).toEqual({ enabled: false, configured: false, launchMode: "project" });
   expect(f.service.status()).toEqual({ state: "stopped", followUpdates: false });
   await expect(f.service.start(start)).rejects.toThrow("Enable");
   await expect(f.service.sync()).rejects.toThrow("Enable");
@@ -163,7 +166,7 @@ test("enabling follow requires native consent; disabling stops and releases owne
   expect(confirmations).toBe(2);
   await f.service.setFollow(false);
   expect(confirmations).toBe(2);
-  expect(await f.service.setEnabled(false)).toEqual({ enabled: false, configured: true });
+  expect(await f.service.setEnabled(false)).toEqual({ enabled: false, configured: true, launchMode: "project" });
   expect(f.calls).toContainEqual(["dispose"]);
   expect(f.service.status().state).toBe("stopped");
   await expect(f.service.sync()).rejects.toThrow("Enable");
@@ -188,7 +191,7 @@ test("same active PR start is idempotent and cannot implicitly enable following"
 });
 
 
-test("reselecting a project switches to a new independent checkout root without deleting the old one", async () => {
+test("reselecting a project retains session generations without deleting the old one", async () => {
   let generation = 0;
   const f = serviceFixture({ inspect: async () => ({ repo: "example/project", sourcePath: "/developer/checkout", checkoutId: ++generation === 1 ? "12345678-1234-4123-a123-123456789abc" : "87654321-4321-4321-b321-abcdef123456" }) });
   await f.setup(); await f.service.start(start);
@@ -232,4 +235,123 @@ test("age-only metadata retries are bounded and never accept outdated code", asy
   data.summary.snapshot.refreshError = "outage";
   await expect(resolve("example/project", 7)).rejects.toThrow("has not confirmed");
   expect(reads).toBe(1);
+});
+
+
+test("native confirmation names the existing working folder and branch with conservative defaults", () => {
+  const args = { ...target(), sourcePath: "/Users/developer/project", backendHost: "api.staging.example.test", checkoutMode: "project" };
+  for (const follow of [false, true]) {
+    const dialog = localRunConfirmation(args, follow);
+    expect(dialog.detail).toContain(args.sourcePath);
+    expect(dialog.detail).toContain('branch "feature"');
+    expect(dialog.detail).toContain(oid.slice(0, 12));
+    expect(dialog.detail).toContain(args.backendHost);
+    expect(dialog.detail).toContain("not a separate checkout");
+    expect(dialog.detail).toContain("will not install dependencies or rebuild native modules");
+    expect(dialog.detail).toContain("App data and the development port remain isolated");
+    expect(dialog.detail).toContain("Local edits block switching or advancing");
+    expect(dialog.detail).toContain("with your edits intact");
+    expect(dialog.detail).toContain("local account's access");
+    expect(dialog.detail).toContain("external branch switch");
+    expect(dialog.defaultId).toBe(0);
+    expect(dialog.cancelId).toBe(0);
+    expect(dialog.buttons[0]).toBe("Cancel");
+    expect(dialog.checkboxChecked).toBe(follow);
+  }
+});
+
+test("legacy profile migrates only after native project-folder consent, without reselecting or losing isolation", async () => {
+  let finish;
+  const f = serviceFixture({ confirm: (t) => {
+    expect(t).toMatchObject({ ...target(), sourcePath: "/developer/checkout", checkoutMode: "project" });
+    return new Promise((resolve) => { finish = resolve; });
+  } });
+  await f.setup();
+  expect(f.store.read().profile.checkoutMode).toBeUndefined();
+  expect(f.service.getSettings().launchMode).toBe("project");
+  const original = structuredClone(f.store.read().profile);
+  const pending = f.service.start(start);
+  await new Promise((resolve) => setTimeout(resolve, 0));
+  expect(f.store.read().profile).toEqual(original);
+  expect(f.calls.some(([name]) => name === "create")).toBe(false);
+  finish({ accepted: true, followUpdates: false });
+  await pending;
+  expect(f.store.read().profile).toEqual({ ...original, checkoutMode: "project" });
+  expect(f.runnerOptions().profile).toEqual({ ...original, checkoutMode: "project" });
+  expect(f.calls.some(([name]) => name === "pick")).toBe(false);
+  expect(f.profile.checkoutMode).toBeUndefined();
+});
+
+test("declined, disabled, stopped and disposed native consent never migrates an existing profile", async () => {
+  for (const cancel of ["decline", "disable", "stop", "dispose"]) {
+    let finish;
+    const f = serviceFixture({ confirm: () => new Promise((resolve) => { finish = resolve; }) });
+    await f.setup();
+    const pending = f.service.start(start);
+    await new Promise((resolve) => setTimeout(resolve, 0));
+    if (cancel === "disable") await f.service.setEnabled(false);
+    else if (cancel === "stop") await f.service.stop();
+    else if (cancel === "dispose") await f.service.dispose();
+    finish({ accepted: cancel !== "decline", followUpdates: true });
+    await pending;
+    expect(f.store.read().profile.checkoutMode).toBeUndefined();
+    expect(f.calls.some(([name]) => name === "create" || name === "pick")).toBe(false);
+  }
+});
+
+test("renderer cannot set checkoutMode or replace native folder and branch consent", async () => {
+  const f = serviceFixture();
+  await f.setup();
+  for (const injected of [{ checkoutMode: "project" }, { sourcePath: "/other/project" }, { headRef: "other" }]) {
+    await expect(f.service.start({ ...start, ...injected })).rejects.toThrow("confirm local execution");
+  }
+  expect(f.calls).toEqual([]);
+  expect(f.store.read().profile.checkoutMode).toBeUndefined();
+});
+
+test("project mode still asks native consent again for another run and for following", async () => {
+  const f = serviceFixture();
+  await f.setup();
+  await f.service.start(start);
+  await f.service.stop();
+  await f.service.start(start);
+  await f.service.setFollow(true);
+  const confirmations = f.calls.filter(([name]) => name === "confirm");
+  expect(confirmations).toHaveLength(3);
+  for (const [, t] of confirmations) expect(t).toMatchObject({ sourcePath: "/developer/checkout", headRef: "feature", checkoutMode: "project" });
+  expect(confirmations[2][2]).toBe(true);
+});
+
+
+test("stop during follow metadata resolution prevents a later native prompt", async () => {
+  let finish;
+  let reads = 0;
+  const f = serviceFixture({ resolveTarget: async () => ++reads <= 2 ? target() : new Promise((resolve) => { finish = resolve; }) });
+  await f.setup();
+  await f.service.start(start);
+  f.calls.splice(0);
+  const pending = f.service.setFollow(true);
+  await new Promise((resolve) => setTimeout(resolve, 0));
+  await f.service.stop();
+  finish(target());
+  expect((await pending).state).toBe("stopped");
+  expect(f.calls.some(([name]) => name === "confirm" || name === "follow")).toBe(false);
+});
+
+test("cancellation while releasing an older runner does not migrate a reconfigured profile", async () => {
+  const f = serviceFixture();
+  await f.setup();
+  await f.service.start(start);
+  // Simulate an existing profile selected before new native execution consent.
+  f.store.save({ ...f.store.read(), profile: f.profile });
+  await f.service.stop();
+  let finish;
+  f.runner.dispose = () => new Promise((resolve) => { finish = resolve; });
+  const pending = f.service.start(start);
+  await new Promise((resolve) => setTimeout(resolve, 0));
+  await f.service.stop();
+  finish();
+  await pending;
+  expect(f.store.read().profile.checkoutMode).toBeUndefined();
+  expect(f.calls.filter(([name]) => name === "create")).toHaveLength(1);
 });

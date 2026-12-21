@@ -10,7 +10,7 @@ import { chromium } from "playwright";
 import { createServer } from "./node_modules/vite/dist/node/index.js";
 
 const root = resolve(import.meta.dirname, "..");
-const out = resolve(root, ".scratch/local-run-screenshots");
+const out = resolve(root, ".scratch/project-run-screenshots");
 const scratch = await mkdtemp(join(tmpdir(), "cockpit-local-run-ui-"));
 const port = await new Promise((done) => {
   const server = createNetServer();
@@ -40,7 +40,7 @@ try {
   const base = `http://127.0.0.1:${vite.httpServer.address().port}`;
   browser = await chromium.launch({ headless: true });
 
-  async function pageFor({ capability = true, enabled = true, configured = true, initial = null } = {}) {
+  async function pageFor({ capability = true, enabled = true, configured = true, launchMode = "project", initial = null } = {}) {
     const context = await browser.newContext({ viewport: { width: 1600, height: 1200 }, colorScheme: "light" });
     const page = await context.newPage();
     page.on("pageerror", (error) => errors.push(error.message));
@@ -50,11 +50,11 @@ try {
       const detail = await response.json();
       await route.fulfill({ response, json: { ...detail, headRepository: { nameWithOwner: "fixture/cockpit" }, viewerIsAuthor: false } });
     });
-    await page.addInitScript(({ capability, enabled, configured, initial }) => {
+    await page.addInitScript(({ capability, enabled, configured, launchMode, initial }) => {
       localStorage.setItem("cockpit:hide-sidebar", "true");
       const calls = [];
       const listeners = new Set();
-      let settings = { enabled, configured, projectName: configured ? "Example desktop" : undefined };
+      let settings = { enabled, configured, ...(launchMode ? { launchMode } : {}), projectName: configured ? "Example desktop" : undefined };
       let state = initial || { state: "stopped", followUpdates: false };
       let delayedStart;
       window.localRunFixture = {
@@ -75,13 +75,13 @@ try {
           calls.push(["start", options]);
           // Simulates native consent; the renderer never supplies command/cwd/env.
           if (window.localRunFixture.holdStart) return new Promise((done) => { delayedStart = done; });
-          window.localRunFixture.emit({ state: "installing", repo: options.repo, number: options.number, followUpdates: options.followUpdates });
+          window.localRunFixture.emit({ state: launchMode === "project" ? "syncing" : "installing", ...(launchMode === "project" ? { checkoutMode: "project", branch: `fixture/pr-${options.number}` } : {}), repo: options.repo, number: options.number, followUpdates: options.followUpdates });
           return { ...state };
         },
         async stop() { calls.push(["stop"]); window.localRunFixture.emit({ state: "stopped", followUpdates: false }); return { ...state }; },
         async setFollow(enabled) { calls.push(["setFollow", enabled]); if (window.localRunFixture.rejectFollow) throw new Error("Error invoking remote method 'cockpit:local-run:setFollow': Error: Refresh the PR and try again."); window.localRunFixture.emit({ followUpdates: enabled }); return { ...state }; },
       } };
-    }, { capability, enabled, configured, initial });
+    }, { capability, enabled, configured, launchMode, initial });
     return page;
   }
   async function openPr(page) {
@@ -99,11 +99,11 @@ try {
   const before = await pageFor({ capability: false });
   await openPr(before);
   await hasCount(before.getByRole("region", { name: "Local PR run" }), 0);
-  await screenshot(before, "pr-before");
+  await screenshot(before, "pr-unavailable");
   await before.goto(`${base}/#/settings/general`);
   await before.getByText("Group review queue by", { exact: true }).waitFor();
   await hasCount(before.getByText("Run PRs locally", { exact: false }), 0);
-  await screenshot(before, "settings-before");
+  await screenshot(before, "settings-unavailable");
   await before.context().close();
 
   const disabled = await pageFor({ enabled: false });
@@ -118,15 +118,25 @@ try {
   await page.getByRole("button", { name: "Run locally", exact: true }).waitFor();
   await screenshot(page, "pr-after");
   await page.getByRole("button", { name: "Run locally", exact: true }).click();
-  await page.getByText("Installing dependencies…", { exact: true }).waitFor();
+  await page.getByText("Syncing PR…", { exact: true }).waitFor();
+  await page.getByText("Using your chosen project folder. Local edits block branch changes.", { exact: true }).waitFor();
+  await hasCount(page.getByText("Installing dependencies…", { exact: true }), 0);
+  await hasCount(page.locator(".local-run").getByText(/separate checkout|untouched|start fresh/), 0);
   assert.deepEqual(await page.evaluate(() => window.localRunFixture.calls.find(([name]) => name === "start")[1]), { repo: "fixture/cockpit", number: 101, followUpdates: false, consent: true });
-  await screenshot(page, "pr-installing");
+  await screenshot(page, "pr-syncing");
   await page.evaluate(() => window.localRunFixture.emit({ state: "running", runningOid: "a".repeat(40) }));
   await page.getByText("Running locally", { exact: true }).waitFor();
   assert.equal(await page.getByRole("checkbox", { name: "Follow updates" }).isChecked(), false);
   await page.getByRole("checkbox", { name: "Follow updates" }).check();
   await page.waitForFunction(() => window.localRunFixture.calls.some(([name, value]) => name === "setFollow" && value === true));
+  await page.locator(".local-run").getByText("fixture/pr-101", { exact: true }).waitFor();
+  await hasCount(page.getByText("Local edits detected in your project folder.", { exact: true }), 0);
   await screenshot(page, "pr-running");
+  await page.evaluate(() => window.localRunFixture.emit({ includesLocalChanges: true }));
+  await page.getByText("Local edits detected in your project folder.", { exact: true }).waitFor();
+  await screenshot(page, "pr-local-edits");
+  await page.evaluate(() => window.localRunFixture.emit({ includesLocalChanges: false }));
+  await page.getByText("Local edits detected in your project folder.", { exact: true }).waitFor({ state: "hidden" });
   await page.getByRole("checkbox", { name: "Follow updates" }).uncheck();
   await page.evaluate(() => window.localRunFixture.rejectFollow = true);
   await page.getByRole("checkbox", { name: "Follow updates" }).click();
@@ -134,8 +144,9 @@ try {
   assert.equal(await page.getByRole("checkbox", { name: "Follow updates" }).isChecked(), false);
   await page.evaluate(() => window.localRunFixture.emit({ state: "blocked", message: "The local checkout has uncommitted changes. Move those changes before trying again." }));
   await page.getByText("Needs attention", { exact: true }).waitFor();
-  assert.equal(await page.locator(".local-run").getByRole("link", { name: "Settings", exact: true }).getAttribute("href"), "#/settings/general");
-  await page.getByText("Choose your project again in Settings to start fresh; existing files are kept.", { exact: true }).waitFor();
+  await hasCount(page.locator(".local-run").getByRole("link", { name: "Settings", exact: true }), 0);
+  await hasCount(page.locator(".local-run").getByText(/separate checkout|untouched|start fresh|Choose your project again/), 0);
+  await hasCount(page.getByText("Local edits detected in your project folder.", { exact: true }), 0);
   await screenshot(page, "pr-blocked");
   await page.getByRole("button", { name: "Stop", exact: true }).click();
   await page.getByRole("button", { name: "Run locally", exact: true }).waitFor();
@@ -150,6 +161,11 @@ try {
   await page.goto(`${base}/#/settings/general`);
   await page.getByRole("checkbox", { name: "Run PRs locally", exact: false }).waitFor();
   await page.waitForFunction(() => window.localRunFixture.subscriberCount() === 0);
+  await page.getByText("Use your chosen project folder on this computer and switch to the PR’s named branch. Local edits block switching or updating.", { exact: true }).waitFor();
+  await page.getByText("Runs desktop:staging with your existing dependencies. Turning this off stops the local run.", { exact: true }).waitFor();
+  await hasCount(page.locator(".local-settings").getByRole("combobox"), 0);
+  await hasCount(page.locator(".local-settings").getByRole("radio"), 0);
+  await hasCount(page.locator(".local-settings").getByText(/separate|untouched/), 0);
   await screenshot(page, "settings-after");
   await page.getByRole("checkbox", { name: "Run PRs locally", exact: false }).uncheck();
   await hasCount(page.getByRole("button", { name: "Change folder…" }), 0);
@@ -158,6 +174,7 @@ try {
   const setup = await pageFor({ configured: false });
   await openPr(setup);
   await setup.getByRole("link", { name: "Set up local runs" }).click();
+  await setup.getByText("Choose the checkout you use in Terminal, with a desktop:staging script. Nothing runs until you confirm on a PR.", { exact: true }).waitFor();
   await setup.evaluate(() => window.localRunFixture.rejectConfigure = true);
   await setup.getByRole("button", { name: "Choose folder…" }).click();
   await setup.getByRole("alert").filter({ hasText: "Choose the top-level project checkout folder." }).waitFor();
@@ -165,6 +182,26 @@ try {
   await setup.getByRole("button", { name: "Choose folder…" }).click();
   await setup.getByText("Example desktop", { exact: true }).waitFor();
   await setup.context().close();
+
+  // Installed renderer must retain correct wording for a still-running older shell.
+  const legacy = await pageFor({ launchMode: null });
+  await openPr(legacy);
+  await legacy.getByText("Desktop development · this device", { exact: true }).waitFor();
+  await legacy.getByRole("button", { name: "Run locally", exact: true }).click();
+  await legacy.getByText("Installing dependencies…", { exact: true }).waitFor();
+  await legacy.evaluate(() => window.localRunFixture.emit({ state: "starting" }));
+  await legacy.getByText("Preparing a separate checkout. Your working folder stays untouched.", { exact: true }).waitFor();
+  await legacy.evaluate(() => window.localRunFixture.emit({ state: "running", runningOid: "b".repeat(40) }));
+  await legacy.getByText("Running locally", { exact: true }).waitFor();
+  await hasCount(legacy.locator(".local-run .branch"), 0);
+  await hasCount(legacy.getByText("Local edits detected in your project folder.", { exact: true }), 0);
+  await legacy.evaluate(() => window.localRunFixture.emit({ state: "blocked", message: "The local checkout has uncommitted changes." }));
+  await legacy.getByText("Choose your project again in Settings to start fresh; existing files are kept.", { exact: true }).waitFor();
+  assert.equal(await legacy.locator(".local-run").getByRole("link", { name: "Settings", exact: true }).getAttribute("href"), "#/settings/general");
+  await legacy.goto(`${base}/#/settings/general`);
+  await legacy.getByText("Launch trusted PRs in a separate desktop development checkout. Your working folder stays untouched.", { exact: true }).waitFor();
+  await hasCount(legacy.locator(".local-settings").getByText(/switch to the PR/), 0);
+  await legacy.context().close();
 
   const other = await pageFor({ initial: { state: "running", repo: "example/desktop", number: 42, followUpdates: false } });
   await openPr(other);

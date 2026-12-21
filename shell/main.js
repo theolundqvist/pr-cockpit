@@ -14,7 +14,7 @@ const { attachTrackpadNavigation } = require("./trackpadNavigation");
 const { createSelectionCapture, createSelectionOpener } = require("./selectedText");
 const { createPanelOpenEvent } = require("./panelOpenEvent");
 const { recordPerformanceProfile } = require("./profile");
-const { createLocalRunService, registerLocalRunIpc } = require("./localRunIpc");
+const { createLocalRunService, registerLocalRunIpc, localRunConfirmation } = require("./localRunIpc");
 const { createLocalRunShutdown } = require("./localRunShutdown");
 const { releaseLinkTarget, releaseMenuRows, releaseTrayTitle, releaseTrayTooltip } = require("./releaseTray");
 app.setName("PR Cockpit");
@@ -669,18 +669,7 @@ if (!app.requestSingleInstanceLock()) {
       },
       confirm: async (target, follow, event) => {
         const parent = BrowserWindow.fromWebContents(event.sender);
-        const result = await dialog.showMessageBox(parent, {
-          type: "warning",
-          title: follow ? "Follow this PR locally?" : "Run this PR locally?",
-          message: `${target.repo} #${target.number} by @${target.author}`,
-          detail: `Run commit ${target.headSha.slice(0, 12)} in a separate checkout on this computer${target.backendHost ? ` using the online backend ${target.backendHost}` : ""}. This executes the PR's code and dependency scripts with your local account's access. Only continue if you trust this author and repository.\n\nFollowing also permits new pushes to this same PR to execute automatically. A changed author or source, a closed PR, or local edits pauses the runner.`,
-          buttons: ["Cancel", follow ? "Follow updates" : "Run locally"],
-          defaultId: 0,
-          cancelId: 0,
-          noLink: true,
-          checkboxLabel: "Automatically follow new pushes",
-          checkboxChecked: follow,
-        });
+        const result = await dialog.showMessageBox(parent, localRunConfirmation(target, follow));
         return { accepted: result.response === 1, followUpdates: result.checkboxChecked };
       },
       onStatus: (state) => {

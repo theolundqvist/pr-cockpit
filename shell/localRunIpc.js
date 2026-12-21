@@ -84,6 +84,23 @@ function createTargetResolver(serverOrigin, fetchImpl = fetch, now = Date.now, {
   };
 }
 
+// Only the main process supplies the folder and verified PR metadata. Keeping
+// this native dialog contract here makes the exact consent independently testable.
+function localRunConfirmation(target, follow) {
+  return {
+    type: "warning",
+    title: follow ? "Follow this PR locally?" : "Run this PR in your project folder?",
+    message: `${target.repo} #${target.number} by @${target.author}`,
+    detail: `Use your existing project folder:\n${target.sourcePath}\n\nSwitch it to branch "${target.headRef}" at commit ${target.headSha.slice(0, 12)} and run desktop:staging${target.backendHost ? ` using the online backend ${target.backendHost}` : ""}. This is your normal working folder, not a separate checkout. Its dependencies and local configuration are reused; Cockpit will not install dependencies or rebuild native modules. App data and the development port remain isolated.\n\nLocal edits block switching or advancing the branch. If this folder is already on this branch and commit, it can run with your edits intact. This executes the PR's code with your local account's access. Only continue if you trust this author and repository.\n\nFollowing also permits new pushes to advance this branch and execute automatically. A changed author or source, a closed PR, local edits, an external branch switch, or changed dependency or native setup pauses following.`,
+    buttons: ["Cancel", follow ? "Follow updates" : "Run in project folder"],
+    defaultId: 0,
+    cancelId: 0,
+    noLink: true,
+    checkboxLabel: "Automatically follow new pushes",
+    checkboxChecked: follow,
+  };
+}
+
 function createLocalRunService(options) {
   const { root, createRunner, pickFolder, confirm } = options;
   const store = options.store || createLocalRunProfileStore(root);
@@ -96,6 +113,7 @@ function createLocalRunService(options) {
   let initialHead = null;
   let disposed = false;
   const status = () => runner?.status() || stopped();
+  const settings = () => ({ ...store.settings(), launchMode: "project" });
   const broadcast = (value) => options.onStatus?.(value);
   const requireEnabled = () => {
     if (disposed || !store.read().enabled) throw setupError("Enable Local PR run in Settings on this computer first.");
@@ -122,7 +140,7 @@ function createLocalRunService(options) {
     initialHead = null;
   }
   return {
-    getSettings: () => store.settings(),
+    getSettings: settings,
     status,
     async configure(context) {
       if (busy) throw setupError("Another local run action is still in progress.");
@@ -130,26 +148,26 @@ function createLocalRunService(options) {
       const token = ++epoch;
       try {
         const source = await pickFolder(context);
-        if (!source || token !== epoch || disposed) return store.settings();
+        if (!source || token !== epoch || disposed) return settings();
         const profile = await inspect(source, { root });
-        if (token !== epoch || disposed) return store.settings();
+        if (token !== epoch || disposed) return settings();
         await releaseRunner();
-        if (token !== epoch || disposed) return store.settings();
-        const settings = store.save({ enabled: store.read().enabled, profile });
+        if (token !== epoch || disposed) return settings();
+        store.save({ enabled: store.read().enabled, profile });
         broadcast(stopped());
-        return settings;
+        return settings();
       } finally { busy = false; }
     },
     async setEnabled(enabled) {
       if (typeof enabled !== "boolean") throw setupError("Choose whether local run is enabled.");
       if (disposed) throw setupError("Cockpit is closing.");
-      const settings = store.save({ ...store.read(), enabled });
+      store.save({ ...store.read(), enabled });
       if (!enabled) {
         ++epoch;
         await releaseRunner();
       }
       broadcast(status());
-      return settings;
+      return settings();
     },
     async start(input, context) {
       if (!input || Object.keys(input).some((key) => !["repo", "number", "consent", "followUpdates"].includes(key))
@@ -167,11 +185,16 @@ function createLocalRunService(options) {
       try {
         const target = await resolveTarget(input.repo, input.number);
         if (token !== epoch || disposed) return status();
-        const consent = await confirm({ ...target, backendHost: store.read().profile.backendHost }, false, context);
-        if (!consent.accepted || token !== epoch || disposed) return status();
+        const profile = store.read().profile;
+        const consent = await confirm({ ...target, backendHost: profile.backendHost, sourcePath: profile.sourcePath, checkoutMode: "project" }, false, context);
+        if (consent.accepted !== true || token !== epoch || disposed) return status();
         requireEnabled();
         await releaseRunner();
         if (token !== epoch || disposed) return status();
+        // Old profiles keep their original folder and isolation settings. The
+        // native dialog above is the only permission to change checkout mode.
+        const projectProfile = { ...profile, checkoutMode: "project" };
+        store.save({ ...store.read(), profile: projectProfile });
         approval = target;
         initialHead = target.headSha;
         runner = createRunner({ root: path.join(root, "sessions", store.read().profile.checkoutId), profile: store.read().profile, resolveTarget: approvedTarget, onStatus: broadcast, validateCheckout: validateCheckoutProfile });
@@ -197,9 +220,11 @@ function createLocalRunService(options) {
         try {
           const state = runner.status();
           const target = await resolveTarget(state.repo, state.number);
+          if (token !== epoch || disposed) return status();
           if (!sameSource(target)) throw setupError("The PR source changed. Stop and start again to review it.");
-          const consent = await confirm({ ...target, backendHost: store.read().profile.backendHost }, true, context);
-          if (!consent.accepted || !consent.followUpdates || token !== epoch || disposed) return status();
+          const profile = store.read().profile;
+          const consent = await confirm({ ...target, backendHost: profile.backendHost, sourcePath: profile.sourcePath, checkoutMode: "project" }, true, context);
+          if (consent.accepted !== true || consent.followUpdates !== true || token !== epoch || disposed) return status();
           return await runner.setFollow(true);
         } finally { busy = false; }
       }
@@ -235,4 +260,4 @@ function registerLocalRunIpc({ ipcMain, service, serverOrigin, ownsContents }) {
   return () => { for (const method of methods) ipcMain.removeHandler(CHANNEL + method); };
 }
 
-module.exports = { createLocalRunService, createTargetResolver, registerLocalRunIpc, trustedSender };
+module.exports = { localRunConfirmation, createLocalRunService, createTargetResolver, registerLocalRunIpc, trustedSender };

@@ -17,6 +17,8 @@
   let samePr = $derived(status.repo === repo && status.number === number);
   let active = $derived(activeStates.has(status.state));
   let otherPr = $derived(active && !samePr && !!status.repo);
+  let projectLaunch = $derived(settings?.launchMode === "project");
+  let projectRun = $derived(status.checkoutMode === "project");
   let working = $derived(["syncing", "installing", "starting"].includes(status.state));
 
   $effect(() => {
@@ -105,6 +107,7 @@
           <span class="state" class:running={status.state === "running"} class:attention={status.state === "blocked" || status.state === "failed"}>
             <span class="dot" class:working aria-hidden="true"></span>{labels[status.state] || "Local run"}
           </span>
+          {#if projectRun && status.branch}<span class="branch" title="Project branch">{status.branch}</span>{/if}
           {#if status.runningOid}<span class="revision" title="Running commit">{status.runningOid.slice(0, 7)}</span>{/if}
         </span>
         {#if status.state === "running"}
@@ -118,15 +121,18 @@
         <span class="run-copy">Run this PR on your device</span>
         <a class="setup-link" href="#/settings/general">Set up local runs</a>
       {:else}
-        <span class="run-copy muted">Desktop development · this device</span>
+        <span class="run-copy muted">{projectLaunch ? "Your project folder · this device" : "Desktop development · this device"}</span>
         <button type="button" disabled={pending || stopping || !eligible} onclick={run}>{pending ? "Starting…" : "Run locally"}</button>
         {#if pending}<button type="button" class="stop" disabled={stopping} onclick={() => perform(() => localRun.stop(), true)}>Stop</button>{/if}
       {/if}
     </div>
-    {#if samePr && status.state !== "stopped" && (status.message || working)}
-      <p class="run-note" class:failure={status.state === "blocked" || status.state === "failed"} role="status">{status.message || (status.state === "installing" ? "The first run can take a few minutes. You can keep reviewing while dependencies install." : "Preparing a separate checkout. Your working folder stays untouched.")}</p>
+    {#if samePr && projectRun && status.state === "running" && status.includesLocalChanges}
+      <p class="run-note">Local edits detected in your project folder.</p>
     {/if}
-    {#if samePr && status.state === "blocked"}
+    {#if samePr && status.state !== "stopped" && (status.message || working)}
+      <p class="run-note" class:failure={status.state === "blocked" || status.state === "failed"} role="status">{status.message || (projectRun ? "Using your chosen project folder. Local edits block branch changes." : status.state === "installing" ? "The first run can take a few minutes. You can keep reviewing while dependencies install." : "Preparing a separate checkout. Your working folder stays untouched.")}</p>
+    {/if}
+    {#if samePr && status.state === "blocked" && !projectRun}
       <p class="run-note">Choose your project again in <a href="#/settings/general" data-event="local-run-recovery-settings">Settings</a> to start fresh; existing files are kept.</p>
     {/if}
     {#if error}<p class="run-note failure" role="alert">{error}</p>{/if}
@@ -145,6 +151,7 @@
   .attention { color: var(--review); }
   .attention .dot { background: currentColor; }
   .working { background: var(--review); }
+  .branch { color: var(--text-dim); font-family: var(--mono); font-size: 11px; overflow-wrap: anywhere; min-width: 0; }
   .revision { color: var(--text-faint); font-family: var(--mono); font-size: 11px; }
   button { min-height: 28px; padding: 4px 10px; border: 1px solid var(--border); border-radius: 6px; color: var(--text); background: var(--panel); font-size: 12px; white-space: nowrap; cursor: pointer; }
   button:hover:not(:disabled) { background: var(--surface-hover); }
