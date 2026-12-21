@@ -194,6 +194,8 @@ function validateTarget(target, repo, number, consentTarget) {
 }
 function validateProfile(profile) {
   if (!profile || profile.script !== "desktop:staging" || profile.packageManager !== "pnpm") throw new LocalRunBlocked("Choose a project with an approved desktop:staging script and pnpm lockfile in Settings.");
+  if (profile.checkoutMode !== undefined && profile.checkoutMode !== "project") throw new LocalRunBlocked("Choose the project again in Settings to confirm its local launch mode.");
+  if (profile.checkoutMode === "project" && !path.isAbsolute(profile.sourcePath || "")) throw new LocalRunBlocked("Choose your existing project folder in Settings first.");
   let url;
   try { url = new URL(profile.readinessUrl); } catch { /* classified below */ }
   if (!url || url.protocol !== "http:" || !["127.0.0.1", "[::1]"].includes(url.hostname) || !url.port || url.username || url.password) throw new LocalRunBlocked("Choose the project again in Settings to configure its isolated development server.");
@@ -216,7 +218,10 @@ async function probe(url, signal) {
 }
 
 function createLocalPrRunner({ root, profile, resolveTarget, onStatus = () => {}, validateCheckout = async () => {}, processes = createOwnedProcesses(), checkout, probeReady = probe, checkPort = portAvailable, pollMs = 60_000, readyTimeoutMs = 120_000 }) {
-  const checkouts = checkout || createLocalPrCheckout({ root, run: processes.run });
+  const usesProject = profile?.checkoutMode === "project";
+  const checkouts = checkout || (usesProject
+    ? require("./localProjectCheckout").createProjectCheckout({ sourcePath: profile.sourcePath, run: processes.run })
+    : createLocalPrCheckout({ root, run: processes.run }));
   let state = { state: "stopped", followUpdates: false };
   let generation = 0;
   let controller = null;
@@ -260,20 +265,23 @@ function createLocalPrRunner({ root, profile, resolveTarget, onStatus = () => {}
     publish({ state: error instanceof LocalRunBlocked ? "blocked" : "failed", followUpdates: false,
       message: (error instanceof LocalRunBlocked || error.localRunSafe === true) ? error.message : `Local run could not finish ${phase}. Check the project's local setup and try again.`, runningOid: undefined });
   }
-  async function runTarget(target, id, signal) {
+  async function runTarget(target, id, signal, follow = false) {
     fence(id, signal);
     if (runtime) { await processes.terminate(runtime); runtime = null; }
     fence(id, signal);
-    publish({ state: "syncing", targetOid: target.headSha, runningOid: undefined, message: "Preparing an independent local checkout…" });
-    const prepared = await checkouts.prepare({ repo: target.repo, number: target.number, headSha: target.headSha, signal });
+    publish({ state: "syncing", targetOid: target.headSha, runningOid: undefined, message: usesProject ? "Switching your project to the PR branch…" : "Preparing an independent local checkout…" });
+    const prepared = await checkouts.prepare({ repo: target.repo, number: target.number, headSha: target.headSha, headRef: target.headRef, signal, follow });
     fence(id, signal);
     await validateCheckout(profile, prepared.path);
     fence(id, signal);
+    if (usesProject) publish({ checkoutMode: "project", branch: target.headRef, includesLocalChanges: prepared.includesLocalChanges === true });
     const manifest = JSON.parse(await fs.readFile(path.join(prepared.path, "package.json"), "utf8"));
     if (typeof manifest.scripts?.[profile.script] !== "string") throw new LocalRunBlocked("This revision no longer has the approved desktop:staging script.");
     await fs.access(path.join(prepared.path, "pnpm-lock.yaml"));
     const commandOptions = { cwd: prepared.path, signal, tool: "pnpm" };
-    if (prepared.needsInstall) {
+    // The chosen working folder uses the developer's existing setup, like a
+    // normal console launch. Never reinstall or rebuild it behind their back.
+    if (!usesProject && prepared.needsInstall) {
       publish({ state: "installing", message: "Installing frozen dependencies for this revision…" });
       // This checkout never commits: do not install repository hooks while
       // preparing dependencies. Git operations also disable hooks explicitly.
@@ -282,7 +290,7 @@ function createLocalPrRunner({ root, profile, resolveTarget, onStatus = () => {}
       await prepared.installed();
     }
     // Native source/toolchain changes need a rebuild, ordinary UI pushes do not.
-    if (profile.nativeRebuildScript === "native:rebuild" && (prepared.needsInstall || prepared.needsNativeRebuild)) {
+    if (!usesProject && profile.nativeRebuildScript === "native:rebuild" && (prepared.needsInstall || prepared.needsNativeRebuild)) {
       publish({ state: "installing", message: "Preparing native dependencies for this revision…" });
       if (typeof manifest.scripts?.[profile.nativeRebuildScript] !== "string") throw new LocalRunBlocked("This revision no longer has the approved native rebuild script.");
       await processes.run("pnpm", ["--config.enable-pre-post-scripts=false", "run", profile.nativeRebuildScript], { ...commandOptions, stage: "native" });
@@ -296,6 +304,16 @@ function createLocalPrRunner({ root, profile, resolveTarget, onStatus = () => {}
     if (latest.headSha !== target.headSha) throw new LocalRunBlocked("The pull request changed while preparing. Run locally again to review the latest revision.");
     if (!(await checkPort(profile.readinessUrl, signal))) throw new LocalRunBlocked("The selected local development port is already in use. Stop that app or choose the project again.");
     fence(id, signal);
+    if (usesProject) {
+      // Metadata/readiness checks can take seconds. An agent or a console may
+      // have switched this shared folder since preparation; never launch the
+      // wrong branch while reporting the approved head.
+      const active = await checkouts.assertActive?.({ repo: target.repo, number: target.number, headSha: target.headSha, headRef: target.headRef, signal });
+      fence(id, signal);
+      await validateCheckout(profile, prepared.path);
+      fence(id, signal);
+      publish({ includesLocalChanges: active?.includesLocalChanges ?? prepared.includesLocalChanges === true });
+    }
     publish({ state: "starting", message: "Starting the native app and waiting for its local development server…" });
     const child = processes.launch("pnpm", ["--config.enable-pre-post-scripts=false", "run", profile.script], { ...commandOptions, stage: "launch", extraEnv: profile.env || {} });
     runtime = child;
@@ -313,7 +331,15 @@ function createLocalPrRunner({ root, profile, resolveTarget, onStatus = () => {}
     }
     fence(id, signal);
     if (child.settled) throw (await child.exited).failure;
-    publish({ state: "running", runningOid: target.headSha, targetOid: target.headSha, message: "Native app is running against the configured online backend." });
+    if (usesProject && checkouts.assertActive) {
+      const active = await checkouts.assertActive({ repo: target.repo, number: target.number, headSha: target.headSha, headRef: target.headRef, signal });
+      fence(id, signal);
+      if (child.settled) throw (await child.exited).failure;
+      publish({ includesLocalChanges: active?.includesLocalChanges === true });
+    }
+    publish({ state: "running", runningOid: target.headSha, targetOid: target.headSha, message: usesProject
+      ? "Running from your project folder against the configured online backend."
+      : "Native app is running against the configured online backend." });
     void child.exited.then(() => {
       if (runtime !== child || id !== generation || signal.aborted || state.state !== "running") return;
       return enqueue(async () => {
@@ -334,7 +360,7 @@ function createLocalPrRunner({ root, profile, resolveTarget, onStatus = () => {}
     startPending = enqueue(async () => {
       await processes.stop(); runtime = null;
       if (id !== generation || disposed) return snapshot();
-      state = { state: "syncing", repo: input.repo, number: input.number, followUpdates: input.followUpdates };
+      state = { state: "syncing", repo: input.repo, number: input.number, followUpdates: input.followUpdates, ...(usesProject ? { checkoutMode: "project" } : {}) };
       publish({ message: "Verifying your pull request…" });
       try {
         validateProfile(profile);
@@ -372,7 +398,13 @@ function createLocalPrRunner({ root, profile, resolveTarget, onStatus = () => {}
         const target = validateTarget(await boundedTarget(state.repo, state.number, signal), state.repo, state.number, consentTarget);
         fence(id, signal);
         if (!state.followUpdates) return snapshot();
-        if (target.headSha !== state.runningOid) await runTarget(target, id, signal);
+        if (usesProject && checkouts.assertActive) {
+          const active = await checkouts.assertActive({ repo: state.repo, number: state.number, headSha: state.runningOid, headRef: consentTarget.headRef, signal });
+          fence(id, signal);
+          if (!state.followUpdates) return snapshot();
+          publish({ includesLocalChanges: active?.includesLocalChanges === true });
+        }
+        if (target.headSha !== state.runningOid) await runTarget(target, id, signal, true);
       } catch (error) { await blockOrFail(error, id, signal); }
       schedule();
       return snapshot();
