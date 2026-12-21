@@ -17,8 +17,13 @@ function setupError(message = SETUP_HELP) {
 
 function githubRepo(remote) {
   if (typeof remote !== "string") return null;
-  // Never preserve credential-bearing URLs or non-GitHub clone destinations.
-  const match = remote.trim().match(/^(?:git@github\.com:|ssh:\/\/git@github\.com\/|https:\/\/github\.com\/)([A-Za-z0-9_.-]+\/[A-Za-z0-9_.-]+?)(?:\.git)?\/?$/i);
+  // Extract only the repository identity; never persist the origin credentials.
+  // The runner authenticates its own canonical clone, not this source URL.
+  const value = remote.trim();
+  if (/[\x00-\x20\x7f\\]/.test(value)) return null;
+  const source = value.match(/^https:\/\/(?:[^/@?#\s\\]+@)?github\.com(?::443)?\/(.+)$/i)
+    || value.match(/^(?:git@github\.com:|ssh:\/\/git@github\.com(?::22)?\/|ssh:\/\/git@ssh\.github\.com:443\/)(.+)$/i);
+  const match = source?.[1].match(/^([A-Za-z0-9_.-]+\/[A-Za-z0-9_.-]+?)(?:\.git)?\/?$/i);
   return match && !match[1].split("/").some((part) => part === "." || part === "..") ? match[1] : null;
 }
 
@@ -120,7 +125,7 @@ function allocatePort() {
 async function inspectLocalRunProject(sourcePath, options) {
   const contract = projectContract(sourcePath);
   const repo = githubRepo(await (options.readOrigin || readOrigin)(contract.root));
-  if (!repo) throw setupError("Choose a checkout whose origin is a GitHub repository without embedded credentials.");
+  if (!repo) throw setupError("This checkout's origin is not a recognized GitHub HTTPS or SSH address. Choose a checkout with a github.com origin; do not share passwords or tokens.");
   const root = path.resolve(options.root);
   if (root === contract.root || root.startsWith(contract.root + path.sep) || contract.root.startsWith(root + path.sep)) throw setupError("Choose your existing developer checkout, not Cockpit's local-run folder.");
   const port = await (options.allocatePort || allocatePort)();

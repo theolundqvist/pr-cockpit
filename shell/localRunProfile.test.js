@@ -2,6 +2,7 @@ const { test, expect, afterEach } = require("bun:test");
 const fs = require("fs");
 const os = require("os");
 const path = require("path");
+const { execFileSync } = require("child_process");
 const { githubRepo, inspectLocalRunProject, validateCheckoutProfile, createLocalRunProfileStore } = require("./localRunProfile");
 
 const temporary = [];
@@ -23,9 +24,43 @@ function fixture() {
   return { source, root, inspect: (options = {}) => inspectLocalRunProject(source, { root, readOrigin: async () => "git@github.com:example/project.git", allocatePort: async () => 48765, ...options }) };
 }
 
-test("GitHub origin parser accepts only canonical credential-free repository sources", () => {
-  for (const url of ["git@github.com:example/project.git", "ssh://git@github.com/example/project.git", "https://github.com/example/project", "https://github.com/example/project.git/"]) expect(githubRepo(url)).toBe("example/project");
-  for (const url of ["https://token@github.com/example/project.git", "https://github.com.evil.test/example/project", "file:///tmp/project", "https://github.com/a/../", "https://github.com/a/b?token=secret", "git@other.test:example/project.git"]) expect(githubRepo(url)).toBeNull();
+test("GitHub origin parser extracts repository identity without retaining authentication", () => {
+  for (const url of [
+    "git@github.com:example/project.git", "ssh://git@github.com/example/project.git",
+    "ssh://git@github.com:22/example/project.git", "ssh://git@ssh.github.com:443/example/project.git",
+    "https://github.com/example/project", "https://github.com/example/project.git/",
+    "HTTPS://GITHUB.COM:443/example/project.GIT", "https://github.com:443/example/project.git", "https://example-user@github.com/example/project.git",
+    "https://x-access-token:fixture-secret@github.com/example/project.git",
+    "https://fixture-secret@github.com/example/project.git", "https://example%40user:fixture%2Fsecret@github.com/example/project.git",
+  ]) expect(githubRepo(url)).toBe("example/project");
+  for (const url of [
+    "https://github.com.evil.test/example/project", "file:///tmp/project", "http://github.com/example/project",
+    "https://github.com/a/../", "https://github.com/a/./b", "https://github.com/a/%2e%2e/b",
+    "https://github.com/a/b?token=fixture-secret", "https://github.com/a/b#fragment",
+    "git@other.test:example/project.git", "git@github-work:example/project.git",
+    "https://github.com@other.test/example/project.git", "https://github.com:444/example/project.git",
+    "https://user@github.com@other.test/example/project.git", "https://user\\name@github.com/example/project.git",
+    "https://user\nname@github.com/example/project.git", "https://user\0name@github.com/example/project.git", "ssh://git:fixture-secret@github.com/example/project.git",
+    "ssh://git@other.test:443/example/project.git", "ssh://git@github.com:2222/example/project.git",
+  ]) expect(githubRepo(url)).toBeNull();
+});
+
+test("real authenticated origin is read-only and credentials never enter saved settings", async () => {
+  const f = fixture();
+  const origin = "https://x-access-token:fixture-secret@github.com/example/project.git";
+  const git = (...args) => execFileSync("git", ["-C", f.source, ...args], { encoding: "utf8", stdio: ["ignore", "pipe", "pipe"] }).trim();
+  git("init");
+  git("remote", "add", "origin", origin);
+  const profile = await inspectLocalRunProject(f.source, { root: f.root, allocatePort: async () => 48765 });
+  expect(profile.repo).toBe("example/project");
+  const store = createLocalRunProfileStore(f.root);
+  store.save({ enabled: true, profile });
+  for (const saved of [JSON.stringify(profile), JSON.stringify(store.settings()), JSON.stringify(createLocalRunProfileStore(f.root).read()), fs.readFileSync(path.join(f.root, "settings.json"), "utf8")]) {
+    expect(saved).not.toContain("fixture-secret");
+    expect(saved).not.toContain("x-access-token");
+    expect(saved).not.toContain(origin);
+  }
+  expect(git("config", "--get", "remote.origin.url")).toBe(origin);
 });
 
 test("native setup derives supported script and isolation without copying project credentials", async () => {
@@ -57,9 +92,17 @@ test("setup refuses absent isolation, symlink escapes and changed checkout contr
   await expect(f.inspect()).rejects.toThrow();
 });
 
-test("setup rejects credential-bearing origins and Cockpit-managed runtime directories", async () => {
+test("setup rejects unknown origins without echoing them and Cockpit-managed runtime directories", async () => {
   const f = fixture();
-  await expect(f.inspect({ readOrigin: async () => "https://secret@github.com/example/project" })).rejects.toThrow("without embedded credentials");
+  try {
+    await f.inspect({ readOrigin: async () => "https://fixture-secret@other.test/example/project" });
+    throw new Error("Expected unsupported origin rejection");
+  } catch (error) {
+    expect(error.localRunSafe).toBe(true);
+    expect(error.message).toContain("recognized GitHub HTTPS or SSH");
+    expect(error.message).not.toContain("fixture-secret");
+    expect(error.message).not.toContain("other.test");
+  }
   await expect(f.inspect({ root: path.join(f.source, "local-run") })).rejects.toThrow("developer checkout");
 });
 
