@@ -137,3 +137,5 @@ After a task needs non-obvious investigation, repeated failed attempts, or a rec
 - Sleep leaves remote sockets half-open with no close event, so every long-lived network wait needs its own liveness check or deadline (relay pings, request timeouts, git low-speed limits). Rehearse a wake on a scratch server with `kill -STOP <pid>`, wait past 30 seconds, then `kill -CONT <pid>`: a poll should complete within seconds and the relay should reopen.
 
 Keep entries short and current. When a new procedure supersedes an old one, replace the old instruction rather than leaving conflicting advice.
+
+- Electron smoke tests must select the exact main-window URL, not `firstWindow()` or a same-origin prefix: the hidden palette can arrive first and correctly rejects main-only IPC.
