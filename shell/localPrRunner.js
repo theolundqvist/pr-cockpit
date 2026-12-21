@@ -275,7 +275,9 @@ function createLocalPrRunner({ root, profile, resolveTarget, onStatus = () => {}
     const commandOptions = { cwd: prepared.path, signal, tool: "pnpm" };
     if (prepared.needsInstall) {
       publish({ state: "installing", message: "Installing frozen dependencies for this revision…" });
-      await processes.run("pnpm", ["install", "--frozen-lockfile"], { ...commandOptions, stage: "install" });
+      // This checkout never commits: do not install repository hooks while
+      // preparing dependencies. Git operations also disable hooks explicitly.
+      await processes.run("pnpm", ["install", "--frozen-lockfile"], { ...commandOptions, stage: "install", extraEnv: { HUSKY: "0" } });
       fence(id, signal);
       await prepared.installed();
     }

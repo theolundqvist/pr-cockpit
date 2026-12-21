@@ -74,7 +74,7 @@ function createLocalPrCheckout({ root, run, cloneUrl = (repo) => `https://github
         metadata.pendingOid = headSha;
         await saveJson(metadataFile, metadata);
       }
-      await git(workPath, ["-c", "advice.detachedHead=false", "checkout", "--detach", headSha], signal);
+      await git(workPath, ["-c", "advice.detachedHead=false", "checkout", "--no-overwrite-ignore", "--detach", headSha], signal);
       checkSignal(signal);
       metadata.oid = headSha;
       delete metadata.pendingOid;
@@ -123,18 +123,26 @@ function createLocalPrCheckout({ root, run, cloneUrl = (repo) => `https://github
     const status = (await git(checkout, ["status", "--porcelain=v1", "-z", "--untracked-files=all", "--ignored=matching"], signal)).stdout;
     // Only conventional generated directories are exempt. Ignored .env files
     // and personal files are still local edits, not permission to overwrite.
+    let changedKind;
     const changed = status.split("\0").filter(Boolean).some((entry) => {
-      if (!entry.startsWith("!! ")) return true;
+      if (!entry.startsWith("!! ")) {
+        changedKind = entry.startsWith("?? ") ? "untracked files" : "tracked changes";
+        return true;
+      }
       const file = entry.slice(3);
-      const generated = file.split("/").some((part) => ["node_modules", "out", "dist", ".vite", ".turbo"].includes(part))
+      // Older dependency-install attempts may already have written Husky's
+      // ignored hook shims. They are generated, never activated by our Git calls.
+      const generated = /^\.husky\/_\//.test(file)
+        || file.split("/").some((part) => ["node_modules", "out", "dist", ".vite", ".turbo"].includes(part))
         || /(?:^|\/)native\/(?:[^/]+\/)*build(?:\/|$)/.test(file)
         || /\.tsbuildinfo(?:\.[^/]*)?$/.test(file)
         || /\.config\.[^/]*\.timestamp-[^/]+$/.test(file)
         || /^desktop\/electron\.vite\.config\.[^/]+\.mjs$/.test(file)
         || file === "desktop/src/renderer/src/router.ts";
+      if (!generated) changedKind = "unexpected ignored files";
       return !generated;
     });
-    if (changed) throw new LocalRunBlocked("The local checkout has changed or untracked files. Choose the project folder again in Settings to start fresh; the old checkout will be preserved.");
+    if (changed) throw new LocalRunBlocked(`The local checkout contains ${changedKind}. Choose the project folder again in Settings to start fresh; the old checkout will be preserved.`);
     const current = (await git(checkout, ["rev-parse", "HEAD"], signal)).stdout.trim();
     if (current !== oid) throw new LocalRunBlocked("The local checkout has local commits or a different HEAD. Choose the project folder again in Settings to start fresh; the old checkout will be preserved.");
   }

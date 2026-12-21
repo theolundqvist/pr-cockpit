@@ -74,6 +74,7 @@ const args=process.argv.slice(2);
 const mark=(name)=>fs.appendFileSync(path.join(control,name),'x');
 if(args.includes('install')){
   mark('installs');
+  if(process.env.HUSKY==='0')mark('hooks-disabled');
   if(fs.existsSync(path.join(control,'fail-install'))){fs.unlinkSync(path.join(control,'fail-install'));console.log('ERR_PNPM_FETCH_401 private-registry-token=secret-value');process.exit(1);}
   if(fs.existsSync(path.join(control,'hold-install')))setInterval(()=>{},1000);
   else fs.mkdirSync('node_modules',{recursive:true});
@@ -153,6 +154,7 @@ describe("independent local PR checkout", () => {
     const next = f.commit(); f.setTarget(target(next));
     const result = await f.runner.sync();
     expect(result.state).toBe("blocked"); expect(result.followUpdates).toBe(false);
+    if (kind !== "local commit") expect(result.message).toContain({ tracked: "tracked changes", untracked: "untracked files", ignored: "unexpected ignored files" }[kind]);
     expect(git(f.managed, "rev-parse", "HEAD")).toBe(before);
     expect(f.count("starts")).toBe(1);
     if (kind === "ignored") expect(readFileSync(path.join(f.managed, ".env"), "utf8")).toBe("PRIVATE_VALUE=kept\n");
@@ -160,13 +162,62 @@ describe("independent local PR checkout", () => {
 
   test("allows only known ignored generated outputs and leaves them intact on an update", async () => {
     const f = await fixture();
-    const ignore = readFileSync(path.join(f.source, ".gitignore"), "utf8") + "desktop/native/*/build/\n*.tsbuildinfo\n*.config.*.timestamp-*\ndesktop/electron.vite.config.*.mjs\ndesktop/src/renderer/src/router.ts\n";
+    const ignore = readFileSync(path.join(f.source, ".gitignore"), "utf8") + "desktop/native/*/build/\n*.tsbuildinfo\n*.config.*.timestamp-*\ndesktop/electron.vite.config.*.mjs\ndesktop/src/renderer/src/router.ts\n.husky/_/\n";
     f.setTarget(target(f.commit(".gitignore", ignore))); await f.start();
-    const generated = ["desktop/native/addon/build/Release/addon.node", "desktop/tsconfig.tsbuildinfo", "desktop/vite.config.ts.timestamp-123.mjs", "desktop/electron.vite.config.123.mjs", "desktop/src/renderer/src/router.ts"];
+    const generated = ["desktop/native/addon/build/Release/addon.node", "desktop/tsconfig.tsbuildinfo", "desktop/vite.config.ts.timestamp-123.mjs", "desktop/electron.vite.config.123.mjs", "desktop/src/renderer/src/router.ts", ".husky/_/h"];
     for (const relative of generated) { mkdirSync(path.dirname(path.join(f.managed, relative)), { recursive: true }); writeFileSync(path.join(f.managed, relative), "generated"); }
     f.setTarget(target(f.commit()));
     expect((await f.runner.sync()).state).toBe("running");
     for (const relative of generated) expect(readFileSync(path.join(f.managed, relative), "utf8")).toBe("generated");
+  });
+
+  test("retry preserves legacy ignored hook shims and disables hook setup during install", async () => {
+    const f = await fixture();
+    const ignore = readFileSync(path.join(f.source, ".gitignore"), "utf8") + ".husky/_/\n";
+    f.setTarget(target(f.commit(".gitignore", ignore)));
+    f.flag("fail-install");
+    expect((await f.start()).state).toBe("failed");
+    expect(f.count("hooks-disabled")).toBe(1);
+    const shims = path.join(f.managed, ".husky/_");
+    mkdirSync(shims, { recursive: true });
+    writeFileSync(path.join(shims, "h"), "legacy generated hook helper\n");
+    writeFileSync(path.join(shims, "post-checkout"), "#!/bin/sh\nexit 42\n", { mode: 0o755 });
+    git(f.managed, "config", "core.hooksPath", ".husky/_");
+    const result = await f.start();
+    expect(result.state).toBe("running");
+    expect(f.count("hooks-disabled")).toBe(2);
+    expect(readFileSync(path.join(shims, "h"), "utf8")).toBe("legacy generated hook helper\n");
+    expect(git(f.source, "status", "--porcelain")).toBe("");
+  });
+
+  test.each(["tracked", "untracked", "ignored"])("hook output exception still protects %s hook-directory edits", async (kind) => {
+    const f = await fixture();
+    const relative = kind === "ignored" ? ".husky/_personal/note.txt" : ".husky/pre-commit";
+    mkdirSync(path.join(f.source, ".husky"), { recursive: true });
+    if (kind === "tracked") f.setTarget(target(f.commit(relative, "original hook\n")));
+    if (kind === "ignored") f.setTarget(target(f.commit(".gitignore", readFileSync(path.join(f.source, ".gitignore"), "utf8") + ".husky/_personal/\n")));
+    await f.start();
+    mkdirSync(path.dirname(path.join(f.managed, relative)), { recursive: true });
+    writeFileSync(path.join(f.managed, relative), "preserve personal edit\n");
+    f.setTarget(target(f.commit()));
+    expect((await f.runner.sync()).state).toBe("blocked");
+    expect(readFileSync(path.join(f.managed, relative), "utf8")).toBe("preserve personal edit\n");
+  });
+
+  test("new tracked files never overwrite preserved ignored hook artifacts", async () => {
+    const f = await fixture();
+    const ignore = readFileSync(path.join(f.source, ".gitignore"), "utf8") + ".husky/_/\n";
+    f.setTarget(target(f.commit(".gitignore", ignore))); await f.start();
+    const relative = ".husky/_/h";
+    for (const dir of [f.source, f.managed]) mkdirSync(path.dirname(path.join(dir, relative)), { recursive: true });
+    writeFileSync(path.join(f.managed, relative), "preserve existing artifact\n");
+    writeFileSync(path.join(f.source, relative), "new tracked source\n");
+    git(f.source, "add", "--force", relative); git(f.source, "commit", "-m", "track fixture artifact");
+    const next = git(f.source, "rev-parse", "HEAD"); git(f.source, "update-ref", "refs/pull/7/head", next);
+    f.setTarget(target(next));
+    expect((await f.runner.sync()).state).not.toBe("running");
+    expect(readFileSync(path.join(f.managed, relative), "utf8")).toBe("preserve existing artifact\n");
+    expect(git(f.managed, "rev-parse", "HEAD")).not.toBe(next);
   });
 
   test("blocks force-push without resetting existing checkout", async () => {
