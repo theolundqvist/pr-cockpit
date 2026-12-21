@@ -80,6 +80,11 @@ if(args.includes('install')){
 }else if(args.includes('native:rebuild')){mark('rebuilds');}
 else {
   mark('starts');
+  if(fs.existsSync(path.join(control,'spawn-descendant'))){
+    const child=require('node:child_process').spawn(process.execPath,['-e','process.on("SIGTERM",()=>{});setInterval(()=>{},1000)'],{stdio:'ignore'});
+    fs.writeFileSync(path.join(control,'descendant-pid'),String(child.pid));child.unref();
+    setInterval(()=>{if(fs.existsSync(path.join(control,'exit-leader')))process.exit(0)},20);
+  }
   if(fs.existsSync(path.join(control,'fail-start')))process.exit(1);
   if(fs.existsSync(path.join(control,'hold-start')))setInterval(()=>{},1000);
   else { const server=http.createServer((req,res)=>{res.end('ready')});server.listen(Number(process.env.FIXTURE_PORT),'127.0.0.1'); }
@@ -153,6 +158,17 @@ describe("independent local PR checkout", () => {
     if (kind === "ignored") expect(readFileSync(path.join(f.managed, ".env"), "utf8")).toBe("PRIVATE_VALUE=kept\n");
   });
 
+  test("allows only known ignored generated outputs and leaves them intact on an update", async () => {
+    const f = await fixture();
+    const ignore = readFileSync(path.join(f.source, ".gitignore"), "utf8") + "desktop/native/*/build/\n*.tsbuildinfo\n*.config.*.timestamp-*\ndesktop/electron.vite.config.*.mjs\ndesktop/src/renderer/src/router.ts\n";
+    f.setTarget(target(f.commit(".gitignore", ignore))); await f.start();
+    const generated = ["desktop/native/addon/build/Release/addon.node", "desktop/tsconfig.tsbuildinfo", "desktop/vite.config.ts.timestamp-123.mjs", "desktop/electron.vite.config.123.mjs", "desktop/src/renderer/src/router.ts"];
+    for (const relative of generated) { mkdirSync(path.dirname(path.join(f.managed, relative)), { recursive: true }); writeFileSync(path.join(f.managed, relative), "generated"); }
+    f.setTarget(target(f.commit()));
+    expect((await f.runner.sync()).state).toBe("running");
+    for (const relative of generated) expect(readFileSync(path.join(f.managed, relative), "utf8")).toBe("generated");
+  });
+
   test("blocks force-push without resetting existing checkout", async () => {
     const f = await fixture(); await f.start();
     git(f.source, "checkout", "--orphan", "rewritten"); git(f.source, "add", "."); git(f.source, "commit", "-m", "unrelated history");
@@ -160,6 +176,24 @@ describe("independent local PR checkout", () => {
     const result = await f.runner.sync();
     expect(result.state).toBe("blocked"); expect(result.message).toContain("force-pushed");
     expect(git(f.managed, "rev-parse", "HEAD")).toBe(f.initial);
+  });
+
+  test.each(["symlink", "gitfile", "worktree", "common-dir"])("rejects redirected Git metadata (%s) before touching the developer checkout", async (kind) => {
+    const f = await fixture(); await f.start();
+    const next = f.commit(); f.setTarget(target(next));
+    if (kind === "symlink" || kind === "gitfile") {
+      await fs.rename(path.join(f.managed, ".git"), path.join(f.root, "original-git"));
+      if (kind === "symlink") await fs.symlink(path.join(f.source, ".git"), path.join(f.managed, ".git"), "dir");
+      else writeFileSync(path.join(f.managed, ".git"), `gitdir: ${path.join(f.source, ".git")}\n`);
+    } else if (kind === "worktree") git(f.managed, "config", "core.worktree", f.source);
+    else writeFileSync(path.join(f.managed, ".git/commondir"), path.join(f.source, ".git") + "\n");
+    const sourceHead = git(f.source, "rev-parse", "HEAD");
+    const sourceStatus = git(f.source, "status", "--porcelain");
+    const result = await f.runner.sync();
+    expect(result.state).toBe("blocked"); expect(result.message).toContain("Settings");
+    expect(git(f.source, "rev-parse", "HEAD")).toBe(sourceHead);
+    expect(git(f.source, "status", "--porcelain")).toBe(sourceStatus);
+    expect(f.count("starts")).toBe(1);
   });
 
   test("initial fetch failure permits explicit retry instead of marooning an incomplete checkout", async () => {
@@ -272,10 +306,31 @@ describe("local execution consent and lifecycle", () => {
     expect(state.state).toBe("blocked"); expect(state.message).toContain("port"); expect(f.count("starts")).toBe(0);
   });
 
+  test("natural app leader exit kills its remaining descendants instead of orphaning them", async () => {
+    const f = await fixture(); f.flag("spawn-descendant"); await f.start();
+    const pid = Number(readFileSync(path.join(f.control, "descendant-pid"), "utf8"));
+    f.flag("exit-leader"); await until(() => f.runner.status().state === "failed");
+    await until(async () => {
+      try {
+        process.kill(pid, 0);
+        const stat = await fs.readFile(`/proc/${pid}/stat`, "utf8").catch(() => "");
+        return /\) Z /.test(stat);
+      } catch { return true; }
+    });
+    expect(f.runner.status().followUpdates).toBe(false);
+  });
+
   test("does not pass inherited tokens, git config or node injections to PR subprocesses", () => {
     const env = minimalEnvironment({ PATH: "/bin:.:relative", HOME: "/tmp/home", GH_TOKEN: "private", AWS_SECRET_ACCESS_KEY: "private", NODE_OPTIONS: "--require=/tmp/injection.js", GIT_CONFIG_GLOBAL: "/tmp/injection" });
     expect(env.GH_TOKEN).toBeUndefined(); expect(env.AWS_SECRET_ACCESS_KEY).toBeUndefined(); expect(env.NODE_OPTIONS).toBeUndefined(); expect(env.GIT_CONFIG_GLOBAL).toBeUndefined();
     expect(env.PATH.split(path.delimiter)).not.toContain("."); expect(env.PATH).toContain("/tmp/home/.bun/bin");
+  });
+
+  test("fails closed rather than trusting truncated command output", async () => {
+    const owned = createOwnedProcesses({ killGraceMs: 80, maxOutputBytes: 1024 }); cleanups.push(() => owned.stop());
+    await expect(owned.run(process.execPath, ["-e", "process.stdout.write('x'.repeat(2048))"])).rejects.toThrow("too much output");
+    const result = await owned.run(process.execPath, ["-e", "process.stdout.write('complete output')"]);
+    expect(result.stdout).toBe("complete output");
   });
 
   test("owned process groups terminate descendants even after leader exits", async () => {

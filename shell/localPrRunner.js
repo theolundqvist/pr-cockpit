@@ -35,12 +35,14 @@ function commandFailure(errorCode, stderr) {
   error.localRunSafe = true;
   return error;
 }
-function createOwnedProcesses({ env = minimalEnvironment(), killGraceMs = 1500, spawnProcess = spawn } = {}) {
+function createOwnedProcesses({ env = minimalEnvironment(), killGraceMs = 1500, maxOutputBytes = 16 * 1024 * 1024, spawnProcess = spawn } = {}) {
   const children = new Set();
   function launch(command, args, { cwd, signal, extraEnv = {}, capture = false } = {}) {
     signal?.throwIfAborted();
     const child = spawnProcess(command, args, { cwd, env: { ...env, ...extraEnv }, detached: process.platform !== "win32", stdio: ["ignore", "pipe", "pipe"], windowsHide: true });
     let output = "";
+    let outputBytes = 0;
+    let outputExceeded = false;
     let stderr = "";
     let errorCode = null;
     let settled = false;
@@ -49,7 +51,12 @@ function createOwnedProcesses({ env = minimalEnvironment(), killGraceMs = 1500, 
     const record = { child, exited, get settled() { return settled; }, get stdout() { return output; }, stopping: null };
     children.add(record);
     child.stdout?.on("data", (data) => {
-      if (capture) output = (output + data.toString()).slice(-16 * 1024 * 1024);
+      if (!capture || outputExceeded) return;
+      outputBytes += data.length;
+      if (outputBytes > maxOutputBytes) {
+        outputExceeded = true;
+        void terminate(record);
+      } else output += data.toString();
     });
     // Raw scripts and tool errors can contain credentials. Do not send them to
     // renderer logs or persist them; status messages describe the failed phase.
@@ -58,11 +65,18 @@ function createOwnedProcesses({ env = minimalEnvironment(), killGraceMs = 1500, 
       if (settled) return;
       settled = true;
       signal?.removeEventListener("abort", cancel);
-      resolveExit({ code: code ?? -1, stdout: output, failure: commandFailure(errorCode, stderr) });
+      const failure = commandFailure(errorCode, stderr);
+      if (outputExceeded) failure.message = "A local command produced too much output to verify safely. Choose the project folder again in Settings or check this project's setup.";
+      resolveExit({ code: code ?? -1, stdout: output, failure, outputExceeded });
       stderr = "";
     }
     child.once("error", (error) => { errorCode = error.code; finish(-1); });
-    child.once("exit", (code) => finish(code));
+    child.once("exit", (code) => {
+      // Captured commands must drain stdout before their result can be trusted.
+      // Kill lingering descendants now so inherited pipes cannot delay close.
+      if (capture) void terminate(record);
+      else finish(code);
+    });
     child.once("close", (code) => finish(code));
     function cancel() { void terminate(record); }
     signal?.addEventListener("abort", cancel, { once: true });
@@ -105,7 +119,7 @@ function createOwnedProcesses({ env = minimalEnvironment(), killGraceMs = 1500, 
     try {
       const result = await record.exited;
       options.signal?.throwIfAborted();
-      if (!(options.allowedCodes || [0]).includes(result.code)) throw result.failure;
+      if (result.outputExceeded || !(options.allowedCodes || [0]).includes(result.code)) throw result.failure;
       return result;
     } finally { clearTimeout(deadline); await terminate(record); }
   }

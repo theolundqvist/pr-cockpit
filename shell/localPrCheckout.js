@@ -34,7 +34,7 @@ function createLocalPrCheckout({ root, run, cloneUrl = (repo) => `https://github
     let metadata = await readJson(metadataFile);
     const exists = await fs.lstat(checkout).catch((error) => { if (error.code === "ENOENT") return null; throw error; });
     if (exists && (!exists.isDirectory() || !metadata || metadata.repo !== repo || metadata.number !== number || !validOid(metadata.oid))) {
-      throw new LocalRunBlocked("The local checkout is not recognized. Choose a new local run location.");
+      throw new LocalRunBlocked("The local checkout is not recognized. Choose the project folder again in Settings to start fresh; the old checkout will be preserved.");
     }
     let workPath = checkout;
     let temporary = null;
@@ -45,6 +45,7 @@ function createLocalPrCheckout({ root, run, cloneUrl = (repo) => `https://github
         await run("git", ["-c", "core.hooksPath=/dev/null", "clone", "--filter=blob:none", "--single-branch", "--no-tags", "--no-checkout", "--no-local", "--", cloneUrl(repo), temporary], { signal });
         metadata = { repo, number, oid: null };
       } else {
+        await assertIndependent(checkout, signal);
         // If Stop interrupted an already completed checkout, only its exact
         // recorded destination can be recovered; local commits still block.
         const current = (await git(checkout, ["rev-parse", "HEAD"], signal)).stdout.trim();
@@ -56,7 +57,7 @@ function createLocalPrCheckout({ root, run, cloneUrl = (repo) => `https://github
         }
         await assertClean(checkout, metadata.oid, signal);
         const remote = (await git(checkout, ["remote", "get-url", "origin"], signal)).stdout.trim();
-        if (remote !== cloneUrl(repo)) throw new LocalRunBlocked("The local checkout's source changed. Following is paused.");
+        if (remote !== cloneUrl(repo)) throw new LocalRunBlocked("The local checkout's source changed. Choose the project folder again in Settings to start fresh; the old checkout will be preserved.");
       }
       checkSignal(signal);
       // Fetch the PR ref, not a renderer-provided ref or a mutable local branch.
@@ -65,7 +66,7 @@ function createLocalPrCheckout({ root, run, cloneUrl = (repo) => `https://github
       if (fetched !== headSha) throw new LocalRunBlocked("The pull request changed during synchronization. Try Run locally again.");
       if (metadata.oid && metadata.oid !== headSha) {
         const ancestry = await git(workPath, ["merge-base", "--is-ancestor", metadata.oid, headSha], signal, [0, 1]);
-        if (ancestry.code !== 0) throw new LocalRunBlocked("The pull request was force-pushed. Following is paused; the local checkout was preserved.");
+        if (ancestry.code !== 0) throw new LocalRunBlocked("The pull request was force-pushed. Choose the project folder again in Settings to start fresh; the old checkout will be preserved.");
       }
       checkSignal(signal);
       if (metadata.oid) {
@@ -106,6 +107,18 @@ function createLocalPrCheckout({ root, run, cloneUrl = (repo) => `https://github
       },
     };
   }
+  async function assertIndependent(checkout, signal) {
+    const expectedGit = path.join(checkout, ".git");
+    const dotGit = await fs.lstat(expectedGit).catch(() => null);
+    if (!dotGit?.isDirectory() || dotGit.isSymbolicLink()) throw new LocalRunBlocked("The local checkout's Git directory changed. Choose the project folder again in Settings to start fresh; the old checkout will be preserved.");
+    const expectedRoot = await fs.realpath(checkout);
+    const expectedGitRoot = await fs.realpath(expectedGit);
+    const paths = (await git(checkout, ["rev-parse", "--path-format=absolute", "--show-toplevel", "--absolute-git-dir", "--git-common-dir"], signal)).stdout.trim().split("\n");
+    const actual = await Promise.all(paths.map((entry) => fs.realpath(entry).catch(() => null)));
+    if (actual.length !== 3 || actual[0] !== expectedRoot || actual[1] !== expectedGitRoot || actual[2] !== expectedGitRoot) {
+      throw new LocalRunBlocked("The local checkout's Git paths were redirected. Choose the project folder again in Settings to start fresh; the old checkout will be preserved.");
+    }
+  }
   async function assertClean(checkout, oid, signal) {
     const status = (await git(checkout, ["status", "--porcelain=v1", "-z", "--untracked-files=all", "--ignored=matching"], signal)).stdout;
     // Only conventional generated directories are exempt. Ignored .env files
@@ -121,9 +134,9 @@ function createLocalPrCheckout({ root, run, cloneUrl = (repo) => `https://github
         || file === "desktop/src/renderer/src/router.ts";
       return !generated;
     });
-    if (changed) throw new LocalRunBlocked("The local checkout has changed or untracked files. Following is paused; your files were preserved.");
+    if (changed) throw new LocalRunBlocked("The local checkout has changed or untracked files. Choose the project folder again in Settings to start fresh; the old checkout will be preserved.");
     const current = (await git(checkout, ["rev-parse", "HEAD"], signal)).stdout.trim();
-    if (current !== oid) throw new LocalRunBlocked("The local checkout has local commits or a different HEAD. Following is paused; your commits were preserved.");
+    if (current !== oid) throw new LocalRunBlocked("The local checkout has local commits or a different HEAD. Choose the project folder again in Settings to start fresh; the old checkout will be preserved.");
   }
   return { prepare };
 }
