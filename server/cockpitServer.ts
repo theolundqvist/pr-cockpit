@@ -4,7 +4,9 @@ import { recordProfile } from "./profile.ts";
 
 type FetchHandler = (request: Request) => Response | Promise<Response>;
 
-const rendererEventClients = new Set<ServerWebSocket<unknown>>();
+// A scoped client follows one PR (`owner/repo#number`) or run (`owner/repo@runId`); others follow the renderer's events.
+type EventClient = { scope: string | null; upstream?: WebSocket };
+const rendererEventClients = new Set<ServerWebSocket<EventClient>>();
 
 // The stream has no replay; reconnect consumers so they refresh their current route.
 export function reconnectRendererEventClients(): void {
@@ -61,17 +63,19 @@ function buildOriginPolicy(configured: string | undefined): (request: Request) =
   };
 }
 
-export function startCockpitServer(port: number, fetchHandler: FetchHandler, allowedOrigins?: string) {
+export function startCockpitServer(port: number, fetchHandler: FetchHandler, allowedOrigins?: string,
+  // A replica has no run or webhook writes of its own, so its scoped clients follow the source's stream.
+  sourceChangesUrl: (scope: string) => string | null = () => null) {
   const originAllowed = buildOriginPolicy(allowedOrigins ?? Bun.env.COCKPIT_ALLOWED_ORIGINS);
   let dispatch = fetchHandler;
-  const server = Bun.serve({
+  const server = Bun.serve<EventClient>({
     port,
     hostname: "127.0.0.1",
     fetch(request, bunServer) {
       const pathname = new URL(request.url).pathname;
       if (pathname === "/api/events") {
         if (!originAllowed(request)) return new Response("Forbidden", { status: 403 });
-        return bunServer.upgrade(request)
+        return bunServer.upgrade(request, { data: { scope: new URL(request.url).searchParams.get("scope") } })
           ? undefined
           : new Response("WebSocket upgrade required", { status: 426 });
       }
@@ -96,18 +100,36 @@ export function startCockpitServer(port: number, fetchHandler: FetchHandler, all
     websocket: {
       open(socket) {
         rendererEventClients.add(socket);
-        socket.subscribe("renderer-invalidations");
+        const { scope } = socket.data;
+        if (scope === null) {
+          socket.subscribe("renderer-invalidations");
+          return;
+        }
+        const source = sourceChangesUrl(scope);
+        if (!source) {
+          socket.subscribe(`change:${scope}`);
+          socket.send(JSON.stringify({ type: "subscribed" }));
+          return;
+        }
+        const upstream = new WebSocket(source);
+        socket.data.upstream = upstream;
+        upstream.addEventListener("message", (message) => socket.send(String(message.data)));
+        upstream.addEventListener("close", () => socket.close(1012, "Source event stream closed"));
       },
       message() {},
       close(socket) {
         rendererEventClients.delete(socket);
+        socket.data.upstream?.close();
       },
     },
     // above Bun's 10s default - the range-diff route can wait out a bounded incremental mirror fetch
     idleTimeout: 30,
   });
   setRendererInvalidationPublisher((event) => {
-    server.publish("renderer-invalidations", JSON.stringify(event));
+    const message = JSON.stringify(event);
+    if (event.type !== "change") server.publish("renderer-invalidations", message);
+    if (event.type === "change") server.publish(`change:${event.scope}`, message);
+    if (event.type === "pr") server.publish(`change:${event.repo}#${event.number}`, message);
   });
   return server;
 }

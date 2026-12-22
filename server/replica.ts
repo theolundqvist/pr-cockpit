@@ -161,6 +161,10 @@ function sourceUrl(path: string): string {
   return `http://127.0.0.1:${TUNNEL_PORT}${path}`;
 }
 
+export function sourceChangesUrl(scope: string): string | null {
+  return replicaEnabled() ? sourceUrl(`/api/events?scope=${encodeURIComponent(scope)}`).replace("http:", "ws:") : null;
+}
+
 function ensureSourceEvents(): void {
   if (sourceEvents) return;
   const socket = new WebSocket(sourceUrl("/api/events").replace("http:", "ws:"));

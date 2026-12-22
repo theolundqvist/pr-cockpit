@@ -669,11 +669,71 @@ listen_deadline() {
   exit 124
 }
 
+# Change events wake a listener. Reading again this often anyway lets the server notice that a snapshot went
+# stale, and repairs an event GitHub never delivered.
+reread_interval=${COCKPIT_LISTEN_INTERVAL:-300}
+# A failed read, or one GitHub has not caught up with yet, is retried sooner.
+retry_interval=${COCKPIT_LISTEN_INTERVAL:-10}
+
+# Writes a line to descriptor 3 whenever the PR or run in scope may have changed, including after every
+# (re)connect, since events sent while disconnected are gone. An empty scope follows the current repository.
+watch_changes() {
+  local pipe
+  pipe=$(mktemp -u "${TMPDIR:-/tmp}/pr-cockpit-listen.XXXXXXXX")
+  mkfifo -m 600 "$pipe"
+  "$bun_bin" --smol -e '
+const [port, scope, repo] = process.argv.slice(1);
+const parent = process.ppid;
+// A PR with running CI changes every second; the first change is reported at once, then one per 10 seconds.
+const SPACING_MS = 10_000;
+let reportedAt = 0;
+let report;
+const write = () => { process.stdout.write("\n"); };
+const changed = () => {
+  report ??= setTimeout(() => {
+    report = undefined;
+    reportedAt = Date.now();
+    write();
+  }, Math.max(0, reportedAt + SPACING_MS - Date.now()));
+};
+const connect = () => {
+  const socket = new WebSocket(`ws://127.0.0.1:${port}/api/events${scope ? `?scope=${encodeURIComponent(scope)}` : ""}`);
+  // A replica subscribes to its source only after this socket opens, so a scoped stream announces when it is live.
+  if (!scope) socket.onopen = write;
+  socket.onmessage = ({ data }) => {
+    const event = JSON.parse(data);
+    if (event.type === "subscribed") write();
+    else if (scope || event.type === "inbox" || (event.type === "pr" && event.repo === repo)) changed();
+  };
+  socket.onclose = () => setTimeout(connect, 1_000 + Math.random() * 2_000);
+};
+connect();
+// A killed listener cannot stop its watcher.
+setInterval(() => { if (process.ppid !== parent) process.exit(); }, 5_000);
+' "$port" "$1" "$repo" > "$pipe" 2>/dev/null &
+  watcher=$!
+  trap 'kill "$watcher" 2>/dev/null || true' EXIT
+  exec 3< "$pipe"
+  rm -f "$pipe"
+}
+
+# Returns 0 after a reported change and 1 once SECONDS pass without one.
+await_change() {
+  local limit=$1 remaining=$((listen_timeout - SECONDS)) status=0
+  [[ "$limit" == *.* ]] || (( limit <= remaining )) || limit=$((remaining > 0 ? remaining : 1))
+  IFS= read -r -t "$limit" -u 3 _ 2>/dev/null || status=$?
+  # Anything but a timeout means the watcher is gone, so the listener polls.
+  (( status == 0 || status > 128 )) || sleep "$retry_interval"
+  listen_deadline
+  (( status == 0 ))
+}
+
 wait_for_change() {
-  local fingerprint=$1 interval=$2 previous current
+  local fingerprint=$1 previous current
+  watch_changes ""
   previous=$("$fingerprint")
-  while sleep "$interval"; do
-    listen_deadline
+  while true; do
+    await_change "$reread_interval" || true
     if ! current=$("$fingerprint" 2>/dev/null); then
       continue
     fi
@@ -713,9 +773,10 @@ refresh_run() {
   return 1
 }
 wait_for_run_completion() {
-  local interval=$1 payload state reconcile_attempt="" polls=0
-  # Webhooks keep a followed run current; this reread every five minutes only repairs a missed event.
-  local refresh_polls=${COCKPIT_RUN_REFRESH_POLLS:-30}
+  local payload state reconcile_attempt="" quiet=0
+  # Webhooks keep a followed run current; asking GitHub after a quiet interval only repairs a missed event.
+  local refresh_after=${COCKPIT_RUN_REFRESH_POLLS:-1}
+  watch_changes "$repo@$run_id"
   refresh_run || true
   payload=$(fetch_run_json)
   while true; do
@@ -723,18 +784,17 @@ wait_for_run_completion() {
     [[ "$state" != "complete" ]] || return 0
     if [[ "$state" = reconcile:* && "${state#reconcile:}" != "$reconcile_attempt" ]]; then
       reconcile_attempt=${state#reconcile:}
-      polls=0
+      quiet=0
       # The run is over; logs GitHub would not serve are reported, not waited for.
       refresh_run || return 0
       payload=$(fetch_run_json)
       continue
     fi
-    sleep "$interval"
-    listen_deadline
-    polls=$((polls + 1))
-    if [[ "$polls" -ge "$refresh_polls" ]]; then
+    if await_change "$reread_interval"; then
+      quiet=0
+    elif (( ++quiet >= refresh_after )); then
       refresh_run || true
-      polls=0
+      quiet=0
     fi
     payload=$(fetch_run_json)
   done
@@ -771,7 +831,8 @@ if [[ "$ref" =~ $repo_pattern && ( "$command" = "cache-run" || "$command" = "lis
   fi
   [[ -n "$run_id" ]] || usage
   run_json_url="$run_api/runs"
-  wait_for_run_completion "${COCKPIT_LISTEN_INTERVAL:-10}"
+  repo=$ref
+  wait_for_run_completion
   curl --noproxy '*' -sS --fail-with-body --get --data-urlencode "runId=$run_id" "$run_json_url"
   exit
 fi
@@ -781,7 +842,7 @@ if [[ -z "$ref" ]]; then
   repo=$(current_repo || true)
   [[ -n "$repo" ]] || { echo "pr-cockpit: current repository is unknown; use pr://owner/repo/N" >&2; exit 2; }
   if [[ "$command" = "listen" ]]; then
-    wait_for_change index_fingerprint "${COCKPIT_LISTEN_INTERVAL:-10}"
+    wait_for_change index_fingerprint
   fi
   payload=$(curl --noproxy '*' -sS --fail-with-body "http://127.0.0.1:$port/api/pr-index")
   count=$(json_transform repo-count "$repo" <<<"$payload")
@@ -850,7 +911,8 @@ run_json_url="$base_url/jobs"
 blocked_scope="$listen_scope"
 [[ "$next_change" = "0" ]] || blocked_scope="next"
 wait_for_pr_change() {
-  local interval=$1 payload previous current observation attempt remaining requested=" "
+  local payload previous current observation attempt remaining requested=" "
+  watch_changes "$repo#$number"
   payload=$(fetch_pr_json) || return
   previous=$(json_transform pr-fingerprint "$listen_scope" <<<"$payload")
   while true; do
@@ -874,10 +936,13 @@ wait_for_pr_change() {
           "http://127.0.0.1:$port/api/agent/repo/$repo/runs" >/dev/null || true
       done <<<"$observation"
     fi
-    sleep "$interval"
-    listen_deadline
+    if [[ -n "$observation" ]]; then
+      await_change "$reread_interval" || true
+    else
+      await_change "$retry_interval" || true
+    fi
     while ! payload=$(fetch_pr_json 2>/dev/null); do
-      sleep "$interval"
+      sleep "$retry_interval"
       listen_deadline
     done
   done
@@ -903,10 +968,10 @@ fi
 
 if [[ "$command" = "listen" ]]; then
   if [[ -n "$run_id" ]]; then
-    wait_for_run_completion "${COCKPIT_LISTEN_INTERVAL:-10}"
+    wait_for_run_completion
   else
     [[ -n "$since" ]] || since=$(date -u +%Y-%m-%dT%H:%M:%SZ)
-    wait_for_pr_change "${COCKPIT_LISTEN_INTERVAL:-10}"
+    wait_for_pr_change
   fi
 fi
 
@@ -924,8 +989,7 @@ if [[ "$command" = "listen" && ( "$mode" = "summary" || "$mode" = "json" ) ]]; t
     response=$(curl --noproxy '*' -sS -w $'\n%{http_code}' "${args[@]}" "$base_url") || exit $?
     status=${response##*$'\n'}
     if [[ "$status" = "409" ]]; then
-      sleep "${COCKPIT_LISTEN_INTERVAL:-10}"
-      listen_deadline
+      await_change "$retry_interval" || true
       continue
     fi
     if [[ "$status" != "200" ]]; then

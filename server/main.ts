@@ -1,6 +1,6 @@
 // Must stay first: db.ts opens and migrates cockpit.db as soon as it is imported.
 import "./dataDirLock.ts";
-import { db, failInterruptedMutations, prIsOpen, startCacheRetention } from "./db.ts";
+import { db, failInterruptedMutations, prIsOpen, startCacheRetention, takeChangedScopes } from "./db.ts";
 import { kickWorker, recoverRefreshingMutations } from "./mutations.ts";
 import { seedSettings } from "./settings.ts";
 import { startPoller } from "./poller.ts";
@@ -15,7 +15,8 @@ import { installMockNetworkGuard, isMockGithub, seedMockDatabase } from "./mockG
 import { mergeRendererOrigins, startCockpitServer } from "./cockpitServer.ts";
 import { ensureOmpInstalled } from "./commitMessage.ts";
 import { startPrWorktreePruning } from "./mirror.ts";
-import { replicaEnabled, startReplicaSync } from "./replica.ts";
+import { publishChange } from "./rendererInvalidation.ts";
+import { replicaEnabled, sourceChangesUrl, startReplicaSync } from "./replica.ts";
 import { captureFatal, startSentry } from "./sentry.ts";
 import { startTailscaleServe } from "./tailscaleServe.ts";
 import { conflictingSupervisor } from "./supervisor.ts";
@@ -46,7 +47,8 @@ try {
   const fetchHandler = buildFetchHandler(port);
   // Serve is opt-in and best-effort; a missing binary or failed publish must not block loopback.
   const serve = await startTailscaleServe(port, isMockGithub ? { enabled: false } : {});
-  startCockpitServer(port, fetchHandler, mergeRendererOrigins(Bun.env.COCKPIT_ALLOWED_ORIGINS, serve.origin));
+  startCockpitServer(port, fetchHandler, mergeRendererOrigins(Bun.env.COCKPIT_ALLOWED_ORIGINS, serve.origin), sourceChangesUrl);
+  setInterval(() => takeChangedScopes().forEach(publishChange), 1_000);
 
   if (!isMockGithub && !replicaEnabled()) {
     startUsageStats();

@@ -175,6 +175,7 @@ test("listen without a ref watches live cached details for the current repositor
     port: 0,
     fetch(request) {
       const url = new URL(request.url);
+      if (url.pathname === "/api/events") return new Response(null, { status: 404 });
       if (url.pathname === "/api/pr-details") {
         detailReads += 1;
         return Response.json({ details: { "owner/repo#1": { reviewDecision: `version ${version}` } } });
@@ -293,6 +294,7 @@ test("listen ignores known-outdated blockers and changes in every scope and retr
         port: 0,
         fetch(request) {
           const url = new URL(request.url);
+          if (url.pathname === "/api/events") return new Response(null, { status: 404 });
           if (url.searchParams.get("format") === "json") {
             reads++;
             const outdated = initiallyStale ? reads < 3 : reads === 2;
@@ -1672,6 +1674,7 @@ test("runs outside any PR are cached, followed, and read by repository and run I
     port: 0,
     fetch(request) {
       const url = new URL(request.url);
+      if (url.pathname === "/api/events") return new Response(null, { status: 404 });
       requests.push(`${request.method} ${url.pathname}${url.search}`);
       if (url.searchParams.get("format") === "json") {
         statusReads++;
@@ -1686,7 +1689,7 @@ test("runs outside any PR are cached, followed, and read by repository and run I
       ["listen", "owner/repo", "--run", "987"],
       ["runs", "owner/repo", "--run", "987", "--logs", "lint"],
     ]) {
-      expect(await runCli(args, server.port!)).toEqual({ output: "ok\n", error: "", exitCode: 0 });
+      expect(await runCli(args, server.port!, { COCKPIT_RUN_REFRESH_POLLS: "30" })).toEqual({ output: "ok\n", error: "", exitCode: 0 });
     }
     expect(requests).toEqual([
       "POST /api/agent/repo/owner/repo/runs/987/cache",
@@ -1700,3 +1703,57 @@ test("runs outside any PR are cached, followed, and read by repository and run I
     server.stop(true);
   }
 });
+
+test("listeners read once per event or reconnect and stay silent while nothing changes", async () => {
+  for (const [args, scope] of [
+    [["owner/repo#1", "--next-change"], "owner/repo#1"],
+    [["owner/repo", "--run", "987"], "owner/repo@987"],
+  ] as const) {
+    for (const missedWhileDisconnected of [false, true]) {
+      let changed = false;
+      let reads = 0;
+      const subscribed = Promise.withResolvers<{ send(message: string): unknown; close(): void }>();
+      const server = Bun.serve<{ scope: string | null }>({
+        port: 0,
+        fetch(request, bunServer) {
+          const url = new URL(request.url);
+          if (url.pathname === "/api/events") {
+            bunServer.upgrade(request, { data: { scope: url.searchParams.get("scope") } });
+            return;
+          }
+          if (url.searchParams.get("format") !== "json") return new Response("changed\n");
+          reads++;
+          return Response.json({
+            state: "OPEN", title: String(changed), snapshot: { freshness: "recent" },
+            selectedRun: { id: 987, attempt: 1, status: changed ? "completed" : "in_progress", reconciled: changed },
+          });
+        },
+        websocket: {
+          open(socket) {
+            expect(socket.data.scope).toBe(scope);
+            socket.send(JSON.stringify({ type: "subscribed" }));
+            subscribed.resolve(socket);
+          },
+          message() {},
+        },
+      });
+      try {
+        // An empty interval keeps the defaults: five minutes between unprompted reads.
+        const result = runCli(["listen", ...args], server.port!, { COCKPIT_LISTEN_INTERVAL: "" });
+        const socket = await subscribed.promise;
+        await Bun.sleep(1_500);
+        const settled = reads;
+        expect(settled).toBeLessThanOrEqual(2);
+        await Bun.sleep(1_000);
+        expect(reads).toBe(settled);
+        changed = true;
+        if (missedWhileDisconnected) socket.close();
+        else socket.send(JSON.stringify({ type: "change", scope }));
+        expect(await result).toEqual({ output: "changed\n", error: "", exitCode: 0 });
+        expect(reads).toBe(settled + 1);
+      } finally {
+        server.stop(true);
+      }
+    }
+  }
+}, 60_000);

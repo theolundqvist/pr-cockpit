@@ -4,7 +4,9 @@ export type RendererInvalidation =
   | { type: "pr"; repo: string; number: number }
   | { type: "notifications" }
   | { type: "notification-settings" }
-  | { type: "settings" };
+  | { type: "settings" }
+  // For listeners of one PR or run; renderers never receive it.
+  | { type: "change"; scope: string };
 
 let publish = (_event: RendererInvalidation): void => {};
 
@@ -22,6 +24,10 @@ export function publishPollCompleted(lastPollAt: string): void {
 
 export function invalidatePr(repo: string, number: number): void {
   publish({ type: "pr", repo, number });
+}
+
+export function publishChange(scope: string): void {
+  publish({ type: "change", scope });
 }
 
 export function invalidateNotifications(): void {

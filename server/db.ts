@@ -685,27 +685,44 @@ export function startCacheRetention(): () => void {
   timer.unref();
   return () => { stopped = true; clearTimeout(timer); };
 }
-// Every write that can change an agent's PR answer advances a revision, so an unchanged answer is reused without
-// rereading its rows. Triggers see writes from any code path; this process is the database's only writer.
-db.exec("CREATE TEMP TABLE pr_answer_revisions (scope TEXT PRIMARY KEY, revision INTEGER NOT NULL) WITHOUT ROWID");
-for (const [table, scope] of [
-  ["prs", "number"], ["pr_detail_cache", "number"], ["actions_leases", "number"],
-  ["workflow_runs", "head_sha"], ["run_jobs", "head_sha"],
-] as const) {
-  const advance = (row: "OLD" | "NEW") => `INSERT INTO pr_answer_revisions VALUES (${row}.repo || '#' || ${row}.${scope}, 1)
-    ON CONFLICT (scope) DO UPDATE SET revision = revision + 1;`;
+// Every write that can change what an agent reads about a PR or run advances the revision of its scope, so an
+// unchanged answer is reused and waiting listeners hear of a change. Triggers see writes from any code path;
+// this process is the database's only writer.
+db.exec(`
+  CREATE TEMP TABLE change_revisions (scope TEXT PRIMARY KEY, revision INTEGER NOT NULL, unpublished INTEGER NOT NULL) WITHOUT ROWID;
+  CREATE INDEX temp.change_revisions_unpublished_idx ON change_revisions (unpublished) WHERE unpublished = 1;
+`);
+for (const [table, scopes] of Object.entries({
+  prs: ["'#' || number"],
+  pr_detail_cache: ["'#' || number"],
+  pr_webhook_activity: ["'#' || number"],
+  actions_leases: ["'#' || number"],
+  workflow_runs: ["'#' || pr_number", "'#' || head_sha", "'@' || run_id"],
+  run_jobs: ["'#' || head_sha"],
+})) {
+  const advance = (row: "OLD" | "NEW") => scopes.map((scope) => {
+    const value = `${row}.repo || ${scope.replace("|| ", `|| ${row}.`)}`;
+    return `INSERT INTO change_revisions SELECT ${value}, 1, 1 WHERE ${value} IS NOT NULL
+      ON CONFLICT (scope) DO UPDATE SET revision = revision + 1, unpublished = 1;`;
+  }).join("\n");
   db.exec(`
-    CREATE TEMP TRIGGER ${table}_answer_insert AFTER INSERT ON main.${table} BEGIN ${advance("NEW")} END;
-    CREATE TEMP TRIGGER ${table}_answer_update AFTER UPDATE ON main.${table} BEGIN ${advance("OLD")} ${advance("NEW")} END;
-    CREATE TEMP TRIGGER ${table}_answer_delete AFTER DELETE ON main.${table} BEGIN ${advance("OLD")} END;
+    CREATE TEMP TRIGGER ${table}_change_insert AFTER INSERT ON main.${table} BEGIN ${advance("NEW")} END;
+    CREATE TEMP TRIGGER ${table}_change_update AFTER UPDATE ON main.${table} BEGIN ${advance("OLD")} ${advance("NEW")} END;
+    CREATE TEMP TRIGGER ${table}_change_delete AFTER DELETE ON main.${table} BEGIN ${advance("OLD")} END;
   `);
 }
-const prAnswerRevisionStmt = db.prepare<{ revision: number }, [string]>("SELECT revision FROM pr_answer_revisions WHERE scope = ?");
+const changeRevisionStmt = db.prepare<{ revision: number }, [string]>("SELECT revision FROM change_revisions WHERE scope = ?");
+const takeChangedScopesStmt = db.prepare<{ scope: string }, []>("UPDATE change_revisions SET unpublished = 0 WHERE unpublished = 1 RETURNING scope");
 
 // Changes whenever the PR's stored detail, or the Actions runs and jobs of `checksHead`, may have changed.
 export function prAnswerRevision(repo: string, number: number, checksHead: string): string {
-  const revision = (scope: string | number) => prAnswerRevisionStmt.get(`${repo}#${scope}`)?.revision ?? 0;
+  const revision = (scope: string | number) => changeRevisionStmt.get(`${repo}#${scope}`)?.revision ?? 0;
   return `${revision(number)}:${revision(checksHead)}`;
+}
+
+// Scopes written since the last call: `owner/repo#number`, `owner/repo#headSha` and `owner/repo@runId`.
+export function takeChangedScopes(): string[] {
+  return takeChangedScopesStmt.all().map((row) => row.scope);
 }
 
 // Presence expires at restart, but a completed catalog is durable evidence for its head.
