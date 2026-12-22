@@ -2199,6 +2199,14 @@ export function getMergedPrAnalyticsCache(repo: string, base: string): { payload
   return getMergedPrAnalyticsStmt.get(repo, base) ?? null;
 }
 
+// Rows are appended as requests finish, so the oldest come first and the scan stops at the first one to keep;
+// comparing every row's time read a week of requests from disk, a freeze of seconds each hour.
+function expiredUsageSql(table: string): string {
+  return `DELETE FROM ${table} WHERE id < (
+    SELECT id FROM ${table} WHERE occurred_at >= strftime('%Y-%m-%dT%H:%M:%fZ', 'now', '-7 days') ORDER BY id LIMIT 1
+  )`;
+}
+
 const insertGithubGraphqlUsageStmt = db.prepare(`
 INSERT INTO github_graphql_usage (
   occurred_at, machine, credential, credential_kind, source, operation, cost, used, remaining, reset_at, status
@@ -2206,7 +2214,7 @@ INSERT INTO github_graphql_usage (
   $occurred_at, $machine, $credential, $credential_kind, $source, $operation, $cost, $used, $remaining, $reset_at, $status
 )`);
 const pruneGithubGraphqlUsageStmt = db.prepare(
-  "DELETE FROM github_graphql_usage WHERE julianday(occurred_at) < julianday('now', '-7 days')",
+  expiredUsageSql("github_graphql_usage"),
 );
 let lastGithubUsagePruneAt = 0;
 const githubUsageTrackingStartedAt = new Date().toISOString();
@@ -2371,7 +2379,7 @@ INSERT INTO github_rest_usage (
   $occurred_at, $machine, $credential, $credential_kind, $source, $method, $endpoint, $pr, $resource, $status, $used, $remaining, $reset_at, $charged, $coverage_epoch
 )`);
 const pruneGithubRestUsageStmt = db.prepare(
-  "DELETE FROM github_rest_usage WHERE julianday(occurred_at) < julianday('now', '-7 days')",
+  expiredUsageSql("github_rest_usage"),
 );
 let lastGithubRestUsagePruneAt = 0;
 const actionsRunPrStmt = db.prepare<{ pr_number: number }, [string, number]>(

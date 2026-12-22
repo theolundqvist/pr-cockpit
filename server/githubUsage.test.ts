@@ -1089,3 +1089,24 @@ test("usage HTTP reports and agent hot PRs preserve independent nullable identit
   expect(result.markdown).toContain("Personal hot PRs (charged core REST calls, last 60m): acme/app#1 1 (mostly background poll)");
   expect(result.markdown).toContain("GitHub App hot PRs (installation 2, charged core REST calls, last 60m): acme/app#1 2 (mostly relay)");
 });
+
+test("recording usage drops only requests older than a week", async () => {
+  const result = await runScenario(`
+    const { db } = await import(${JSON.stringify(dbModuleUrl)});
+    const usage = await import(${JSON.stringify(usageModuleUrl)});
+    const ago = (days) => new Date(Date.now() - days * 86_400_000).toISOString();
+    for (const days of [9, 7.01, 6.99, 1]) {
+      db.query("INSERT INTO github_graphql_usage (occurred_at, machine, source, operation, status) VALUES (?, 'm', 's', 'o', 'ok')").run(ago(days));
+      db.query("INSERT INTO github_rest_usage (occurred_at, machine, source, method, endpoint, resource) VALUES (?, 'm', 's', 'GET', '/', 'core')").run(ago(days));
+    }
+    const event = { occurredAt: ago(0), credential: "user", credentialKind: "user", source: "relay", used: null, remaining: null, resetAt: null };
+    usage.recordGithubGraphqlUsage({ ...event, operation: "PR detail", cost: 1, status: "ok" });
+    const settings = await import(${JSON.stringify(settingsModuleUrl)});
+    settings.writeSettings({ rest_usage_enabled: true });
+    usage.recordGithubRestUsage({ ...event, method: "GET", endpoint: "/", pr: null, resource: "core", status: 200, charged: true, coverageEpoch: null });
+    const ages = (table) => db.query("SELECT CAST(round(julianday('now') - julianday(occurred_at)) AS INTEGER) AS days FROM " + table + " ORDER BY id").all().map((row) => row.days);
+    console.log(JSON.stringify({ graphql: ages("github_graphql_usage"), rest: ages("github_rest_usage") }));
+    db.close();
+  `);
+  expect(result).toEqual({ graphql: [7, 1, 0], rest: [7, 1, 0] });
+});
