@@ -13,23 +13,6 @@ contextBridge.exposeInMainWorld("cockpitShell", {
   ...(process.argv.includes("--cockpit-prepare-editor") ? {
     prepareEditor: (repo, number, headSha) => ipcRenderer.invoke("cockpit:prepare-editor", { repo, number, headSha }),
   } : {}),
-  ...(process.argv.includes("--cockpit-local-run") ? {
-    localRun: {
-      getSettings: () => ipcRenderer.invoke("cockpit:local-run:getSettings"),
-      configure: () => ipcRenderer.invoke("cockpit:local-run:configure"),
-      setEnabled: (enabled) => ipcRenderer.invoke("cockpit:local-run:setEnabled", enabled),
-      status: () => ipcRenderer.invoke("cockpit:local-run:status"),
-      start: (input) => ipcRenderer.invoke("cockpit:local-run:start", input),
-      stop: () => ipcRenderer.invoke("cockpit:local-run:stop"),
-      setFollow: (follow) => ipcRenderer.invoke("cockpit:local-run:setFollow", follow),
-      sync: () => ipcRenderer.invoke("cockpit:local-run:sync"),
-      onStatus: (callback) => {
-        const listener = (_event, status) => callback(status);
-        ipcRenderer.on("cockpit:local-run:status-changed", listener);
-        return () => ipcRenderer.removeListener("cockpit:local-run:status-changed", listener);
-      },
-    },
-  } : {}),
   finishEditor: (sessionId) => ipcRenderer.invoke("cockpit:finish-editor", sessionId),
   openSetup: (action) => ipcRenderer.invoke("cockpit:open-setup", action),
   installGit: () => ipcRenderer.invoke("cockpit:install-git"),

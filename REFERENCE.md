@@ -77,32 +77,6 @@ The hosted relay delivers change notices and Actions status, not PR bodies or jo
 
 **Settings → Usage** shows separate REST and GraphQL budgets. An optional GitHub App adds quota. Review its requested permissions before installation: new Apps request write access to Actions, issues, pull requests and code scanning. Comments, reviews, commits and merges still use your identity.
 
-## Run a PR locally
-
-The desktop app can switch your **existing local project folder** to an approved PR's named branch and launch it there. It is off by default, machine-local, and unavailable in a browser or an older running desktop shell.
-
-1. In **Settings → Workspace**, enable **Run PRs locally** and choose the project folder you normally use.
-2. Open a PR from that repository and click **Run locally**.
-3. Confirm the folder, branch and PR in the native dialog. Enable **Follow updates** if you want subsequent pushes to update that folder and restart the app automatically.
-
-Your normal console and agents now see that same folder and branch. Cockpit does **not** make a separate clone, reinstall dependencies or force a native rebuild. The project must already have a working development setup. Existing users of the earlier isolated runner are asked for this new permission on their next run; old managed checkouts are preserved, not deleted or copied over the project folder.
-
-The initial version supports pnpm desktop projects with an existing online-development `desktop:staging` script and the required isolation/readiness controls. Setup checks compatibility rather than guessing an online backend or running an arbitrary command. Your normal development tools, package-registry access and backend sign-in must already be available. Reusing the folder does not fix missing or incompatible native binaries; project setup remains under your control.
-
-The runner executes on the computer running the desktop app, not on Cockpit's backend or an agent's workspace. For example, a Mac app connected to a Linux backend switches and launches the **Mac's folder**. Local failures identify the step, tool and exit status, with a curated explanation; raw command output and credentials are not displayed. These failures are separate from GitHub CI or hosted preview-build checks.
-
-Only one local PR runs at a time. **Stop** stops the app and following but leaves the chosen branch checked out for your console. Closing the Cockpit window keeps the runner alive; quitting Cockpit stops it. Restarting Cockpit does not execute PR code automatically. The development app still uses isolated app data and a dedicated local port; it does not take over a process started from your console.
-
-Running a PR executes its code on your computer. Consent is specific to the named folder and same-repository PR; **Follow updates** also permits later pushes to update that folder and execute automatically. Fork PRs are not supported. Online development is not a sandbox: actions affect the chosen development backend.
-
-Branch switches and fast-forwards require a clean working tree. When the folder is already on the exact PR branch and commit, **Run locally** can include your uncommitted edits and labels them as local changes. Cockpit never resets, stashes, cleans, force-switches or overwrites ignored files to continue. Local commits, divergent history, an externally changed branch, changed PR source, a closed PR, or a startup failure stop following with an explanation. Handle your edits in your normal project workflow, then click **Run locally** again; selecting the folder again does not discard or repair them.
-
-Following uses controlled restarts, not signed builds. If an update changes dependencies, native inputs or toolchain configuration, following pauses before applying it instead of installing or rebuilding your working project automatically. Review and prepare that update in your normal project workflow before running again.
-
-UI examples: [PR before](docs/screenshots/local-run-pr-before.png) · [PR running](docs/screenshots/local-run-pr-running.png) · [Settings before](docs/screenshots/local-run-settings-before.png) · [Settings enabled](docs/screenshots/local-run-settings-after.png).
-
-Reproduce the isolated UI checks with `node ui/localRun.browser.mjs` (native IPC simulated). `node shell/localRun.electron.mjs` checks the real desktop bridge without running project code; on headless Linux, use `xvfb-run -a`.
-
 ## Updates and settings
 
 `pr-cockpit update` installs the latest `main`. `pr-cockpit status` identifies the server. To diagnose slowness, use **View → Record Performance Profile** or `pr-cockpit profile --seconds 20` for just the server.

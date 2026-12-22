@@ -139,4 +139,3 @@ After a task needs non-obvious investigation, repeated failed attempts, or a rec
 Keep entries short and current. When a new procedure supersedes an old one, replace the old instruction rather than leaving conflicting advice.
 
 - Electron smoke tests must select the exact main-window URL, not `firstWindow()` or a same-origin prefix: the hidden palette can arrive first and correctly rejects main-only IPC.
-- Local project launch is not fresh-checkout bootstrap: distinguish an inspected source folder from the folder actually executed. Moving a runner from disposable storage into a developer's working folder requires native consent naming that folder and branch; never silently reuse the old permission. Reuse its installed setup without automatic install/rebuild, preserve edits and normal named-branch/upstream semantics, and validate shared-folder branch/HEAD again after asynchronous preparation before claiming the app is running.

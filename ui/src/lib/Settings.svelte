@@ -14,7 +14,6 @@
   import ShortcutInput from "./ShortcutInput.svelte";
   import Kbd from "./Kbd.svelte";
   import SettingsAnalytics from "./SettingsAnalytics.svelte";
-  import LocalRunSettings from "./LocalRunSettings.svelte";
   import SettingsNotifications from "./SettingsNotifications.svelte";
   import UpdateButton from "./UpdateButton.svelte";
   import { notificationRuleIssues, serializeNotificationSettings } from "./notificationEditor.js";
@@ -653,8 +652,6 @@
             <input class="input mono" bind:value={defaultRepo} placeholder="owner/name" spellcheck="false" autocomplete="off" />
           </label>
 
-
-          <LocalRunSettings />
 
           <label class="field field-wide">
             <span class="label">Group review queue by</span>

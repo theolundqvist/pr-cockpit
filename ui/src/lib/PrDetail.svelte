@@ -74,7 +74,6 @@
   import ActionStatusIcon from "./ActionStatusIcon.svelte";
   import QuotaMergeModal from "./QuotaMergeModal.svelte";
   import MergeDecisionDialog from "./MergeDecisionDialog.svelte";
-  import LocalPrRun from "./LocalPrRun.svelte";
   import ConfirmDialog from "./ConfirmDialog.svelte";
   import SplitButton from "./SplitButton.svelte";
   import DiffView from "./DiffView.svelte";
@@ -3480,7 +3479,6 @@
             {#if conflictResolveError}<div class="conflict-alert-error">{conflictResolveError}</div>{/if}
           </section>
         {/if}
-        <LocalPrRun {repo} {number} eligible={!isGitLab(repo) && pr.headRepository?.nameWithOwner?.toLowerCase() === repo.toLowerCase() && liveState} />
       </header>
 
       {#if anchorInList}

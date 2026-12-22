@@ -14,13 +14,11 @@ const { attachTrackpadNavigation } = require("./trackpadNavigation");
 const { createSelectionCapture, createSelectionOpener } = require("./selectedText");
 const { createPanelOpenEvent } = require("./panelOpenEvent");
 const { recordPerformanceProfile } = require("./profile");
-const { createLocalRunService, registerLocalRunIpc, localRunConfirmation } = require("./localRunIpc");
-const { createLocalRunShutdown } = require("./localRunShutdown");
 const { releaseLinkTarget, releaseMenuRows, releaseTrayTitle, releaseTrayTooltip } = require("./releaseTray");
 app.setName("PR Cockpit");
 const desktopPolicy = platformPolicy();
 if (desktopPolicy.desktopName) app.setDesktopName(desktopPolicy.desktopName);
-const shellApiArguments = ["--cockpit-native-palette", "--cockpit-prepare-editor", "--cockpit-local-run"];
+const shellApiArguments = ["--cockpit-native-palette", "--cockpit-prepare-editor"];
 
 // Only scripts/cockpit (the installed app) sets COCKPIT_MANAGED; every other launch is an isolated dev instance.
 const isManaged = process.env.COCKPIT_MANAGED === "1";
@@ -225,10 +223,6 @@ function broadcastNativePalette() {
     if (palette && window && !window.isDestroyed()) window.webContents.send("cockpit:native-palette-changed", palette);
   }
 }
-
-let localRunService = null;
-let localRunQuitPending = false;
-const localRunShutdown = createLocalRunShutdown({ getService: () => localRunService });
 
 let updating = false;
 
@@ -543,11 +537,7 @@ if (!app.requestSingleInstanceLock()) {
       if (!handedOff && stdout.includes("PULL_OK")) {
         handedOff = true;
         // The updater has staged a complete replacement and owns relaunch from here.
-        void localRunShutdown.run().then(() => app.exit(0)).catch(() => {
-          // Do not orphan a detached PR process just to finish an update.
-          updating = false;
-          showUpdateFailed("The local app could not stop. Stop the local run and try updating again.");
-        });
+        app.exit(0);
       }
     });
     child.stderr.on("data", (chunk) => (stderr += chunk.toString()));
@@ -569,24 +559,7 @@ if (!app.requestSingleInstanceLock()) {
 
   // Cmd+Q is handled by the custom Hide PR Cockpit menu action. All actual
   // macOS Quit commands (the app menu, Dock, and tray) should still terminate.
-  app.on("before-quit", (event) => {
-    // Await bounded process-tree shutdown before Electron exits; never adopt an
-    // old PID or restart local code when the shell is next opened.
-    if (localRunService && !localRunShutdown.finished()) {
-      event.preventDefault();
-      if (!localRunQuitPending) {
-        localRunQuitPending = true;
-        void localRunShutdown.run().then(() => app.quit()).catch(() => {
-          localRunQuitPending = false;
-          isQuitting = false;
-          void dialog.showMessageBox({
-            type: "error", title: "Local app could not stop",
-            message: "Stop the local run and try quitting again.", buttons: ["OK"],
-          });
-        });
-      }
-      return;
-    }
+  app.on("before-quit", () => {
     isQuitting = true;
     globalShortcut.unregisterAll();
     flushPendingBoundsSave();
@@ -652,39 +625,6 @@ if (!app.requestSingleInstanceLock()) {
       mainWindowReadyToShow = true;
       if (!startHidden || pendingMainShow) showMainWindow();
     });
-    // Machine-local configuration and checkout ownership deliberately do not
-    // use dataDir, backend checkout APIs, or the backend's filesystem paths.
-    localRunService = createLocalRunService({
-      root: path.join(app.getPath("userData"), "local-run"),
-      serverOrigin,
-      createRunner: (options) => require("./localPrRunner").createLocalPrRunner(options),
-      pickFolder: async (event) => {
-        const parent = BrowserWindow.fromWebContents(event.sender);
-        const result = await dialog.showOpenDialog(parent, {
-          title: "Choose your project checkout",
-          buttonLabel: "Use project",
-          properties: ["openDirectory"],
-        });
-        return result.canceled ? null : result.filePaths[0];
-      },
-      confirm: async (target, follow, event) => {
-        const parent = BrowserWindow.fromWebContents(event.sender);
-        const result = await dialog.showMessageBox(parent, localRunConfirmation(target, follow));
-        return { accepted: result.response === 1, followUpdates: result.checkboxChecked };
-      },
-      onStatus: (state) => {
-        for (const window of cockpitWindows()) {
-          if (new URL(window.webContents.getURL() || "about:blank").origin === serverOrigin) {
-            window.webContents.send("cockpit:local-run:status-changed", state);
-          }
-        }
-      },
-    });
-    registerLocalRunIpc({
-      ipcMain, service: localRunService, serverOrigin,
-      ownsContents: (contents) => cockpitWindows().some((window) => window.webContents === contents),
-    });
-
     ipcMain.handle("cockpit:open-editor", async (_event, payload) => {
       const repo = payload?.repo;
       const number = payload?.number;
