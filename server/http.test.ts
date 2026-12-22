@@ -4,7 +4,7 @@ import { buildFetchHandler as buildLiveFetchHandler, buildPrAgentSummary, checko
 import type { PrDetail } from "./review.ts";
 import { StalePrHeadError } from "./review.ts";
 import { GithubRequestError, githubUserFallbacks } from "./github.ts";
-import { db, getCachedPrDetail, getPr, getSetting, listRunJobs, markActionsLeaseBootstrapped, markWorkflowRunJobsFetched, recordPrWebhookActivity, renewActionsLease, saveDiff, saveFileContents, saveRunJobLog, setMergingMark, setReviewHandoff, setSafeMergeApproval, setSetting, upsertCachedPrDetail, upsertPr, upsertPrIndex, upsertRunJob, upsertWorkflowRun } from "./db.ts";
+import { db, getCachedPrDetail, getPr, getSetting, listKitchenHistory, listRunJobs, markActionsLeaseBootstrapped, markWorkflowRunJobsFetched, recordPrWebhookActivity, renewActionsLease, saveDiff, saveFileContents, saveRunJobLog, setMergingMark, setReviewHandoff, setSafeMergeApproval, setSetting, upsertCachedPrDetail, upsertPr, upsertPrIndex, upsertRunJob, upsertWorkflowRun } from "./db.ts";
 import { testMatcher } from "../ui/src/lib/testPath.js";
 import { setRendererInvalidationPublisher, type RendererInvalidation } from "./rendererInvalidation.ts";
 import { mkdtempSync, mkdirSync, realpathSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
@@ -3442,6 +3442,12 @@ test("Kitchen history retains participation after label removal and pages only m
     expect((await page()).hasMore).toBe(true);
     expect((await page(1)).prs.map((pr) => pr.number)).toEqual([1]);
     expect((await page(1)).hasMore).toBe(false);
+    const attributionOfTwo = () => listKitchenHistory(10, 0, true).find((row) => row.repo === repo && row.number === 2)?.merge_attribution;
+    expect(attributionOfTwo()).toBe('[null,null,null,0,0]');
+    expect(attributionOfTwo()).toBe('[null,null,null,0,0]');
+    // The merger is often backfilled after the PR first appears in the history.
+    upsertCachedPrDetail({ repo, number: 2, head_sha: "abc", fetched_at: "2026-10-20T01:00:00Z", detail_json: JSON.stringify({ viewerLogin: "octocat", mergedBy: { login: "octocat" } }) });
+    expect(attributionOfTwo()).toBe('["octocat",{"login":"octocat"},null,1,0]');
     setSetting("cooking_section_enabled", "false");
     expect((await page()).prs).toEqual([]);
   } finally {

@@ -714,10 +714,13 @@ for (const [table, scopes] of Object.entries({
 const changeRevisionStmt = db.prepare<{ revision: number }, [string]>("SELECT revision FROM change_revisions WHERE scope = ?");
 const takeChangedScopesStmt = db.prepare<{ scope: string }, []>("UPDATE change_revisions SET unpublished = 0 WHERE unpublished = 1 RETURNING scope");
 
+function changeRevision(scope: string): number {
+  return changeRevisionStmt.get(scope)?.revision ?? 0;
+}
+
 // Changes whenever the PR's stored detail, or the Actions runs and jobs of `checksHead`, may have changed.
 export function prAnswerRevision(repo: string, number: number, checksHead: string): string {
-  const revision = (scope: string | number) => changeRevisionStmt.get(`${repo}#${scope}`)?.revision ?? 0;
-  return `${revision(number)}:${revision(checksHead)}`;
+  return `${changeRevision(`${repo}#${number}`)}:${changeRevision(`${repo}#${checksHead}`)}`;
 }
 
 // Scopes written since the last call: `owner/repo#number`, `owner/repo#headSha` and `owner/repo@runId`.
@@ -875,17 +878,30 @@ export function listKitchenHistory(limit: number, offset: number, withMergeAttri
     if (recorded) setSetting("kitchen_history_seeded", "true");
   }
   kitchenHistorySeeded = true;
-  const fields = `json_array(json_extract(d.detail_json, '$.viewerLogin'), json_extract(d.detail_json, '$.mergedBy'),
-    json_extract(d.detail_json, '$.orderedBy'), json_type(d.detail_json, '$.mergedBy') IS NOT NULL, json_type(d.detail_json, '$.orderedBy') IS NOT NULL)`;
-  const attribution = withMergeAttribution ? `, COALESCE(
-      (SELECT ${fields} FROM prs d WHERE d.repo = p.repo AND d.number = p.number),
-      (SELECT ${fields} FROM pr_detail_cache d WHERE d.repo = p.repo AND d.number = p.number)
-    ) AS merge_attribution` : "";
-  return db.query<KitchenHistoryRow, [number, number]>(`SELECT p.*${attribution} FROM pr_index p
+  const rows = db.query<KitchenHistoryRow, [number, number]>(`SELECT p.* FROM pr_index p
     JOIN kitchen_prs k ON k.repo = p.repo AND k.number = p.number
     WHERE p.state = 'MERGED' AND p.involves_me = 1
     ORDER BY COALESCE(p.merged_at, p.closed_at, p.updated_at) DESC, p.repo, p.number DESC
     LIMIT ? OFFSET ?`).all(limit, offset);
+  return withMergeAttribution ? rows.map((row) => ({ ...row, merge_attribution: mergeAttribution(row.repo, row.number) })) : rows;
+}
+
+const mergeAttributions = new Map<string, { revision: number; attribution: string | null }>();
+
+// Reading it parses the PR's whole detail, and the inbox asks for a hundred merged PRs on every change.
+function mergeAttribution(repo: string, number: number): string | null {
+  const key = prKey({ repo, number });
+  const revision = changeRevision(`${repo}#${number}`);
+  const known = mergeAttributions.get(key);
+  if (known?.revision === revision) return known.attribution;
+  const fields = `json_array(json_extract(detail_json, '$.viewerLogin'), json_extract(detail_json, '$.mergedBy'),
+    json_extract(detail_json, '$.orderedBy'), json_type(detail_json, '$.mergedBy') IS NOT NULL, json_type(detail_json, '$.orderedBy') IS NOT NULL)`;
+  const attribution = db.query<{ attribution: string | null }, [string, number]>(`SELECT COALESCE(
+    (SELECT ${fields} FROM prs WHERE repo = ?1 AND number = ?2),
+    (SELECT ${fields} FROM pr_detail_cache WHERE repo = ?1 AND number = ?2)
+  ) AS attribution`).get(repo, number)!.attribution;
+  mergeAttributions.set(key, { revision, attribution });
+  return attribution;
 }
 
 export function upsertPr(row: PrRow): void {
