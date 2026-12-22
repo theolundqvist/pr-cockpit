@@ -1,5 +1,5 @@
 import { expect, test } from "bun:test";
-import { chmodSync, copyFileSync, mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
+import { cpSync, chmodSync, copyFileSync, mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 
@@ -892,7 +892,7 @@ test("listen --run reconciles completion when no webhook arrives", async () => {
     },
   });
   const child = Bun.spawn([join(import.meta.dir, "pr-cockpit"), "listen", "owner/repo#17", "--run", "987"], {
-    env: { ...Bun.env, COCKPIT_PORT: String(server.port), COCKPIT_LISTEN_INTERVAL: "0.01", COCKPIT_RUN_REFRESH_POLLS: "30" },
+    env: { ...Bun.env, COCKPIT_PORT: String(server.port), COCKPIT_LISTEN_INTERVAL: "0.01", COCKPIT_RUN_REFRESH_POLLS: "3" },
     stdout: "pipe",
     stderr: "pipe",
   });
@@ -1757,3 +1757,34 @@ test("listeners read once per event or reconnect and stay silent while nothing c
     }
   }
 }, 60_000);
+
+test("a running listener survives an in-place edit of its script", async () => {
+  const root = mkdtempSync(join(tmpdir(), "pr-cockpit-edited-"));
+  const script = join(root, "scripts/pr-cockpit");
+  cpSync(import.meta.dir, join(root, "scripts"), { recursive: true });
+  let edited = false;
+  const read = Promise.withResolvers<void>();
+  const server = Bun.serve({
+    port: 0,
+    fetch(request) {
+      const url = new URL(request.url);
+      if (url.pathname === "/api/events") return new Response(null, { status: 404 });
+      if (url.searchParams.get("format") !== "json") return new Response("changed\n");
+      read.resolve();
+      return Response.json({ state: "OPEN", title: String(edited), snapshot: { freshness: "recent" } });
+    },
+  });
+  try {
+    const child = Bun.spawn([script, "listen", "owner/repo#1", "--next-change"], {
+      env: { ...Bun.env, COCKPIT_PORT: String(server.port), COCKPIT_LISTEN_INTERVAL: "0.1" }, stdout: "pipe", stderr: "pipe",
+    });
+    await read.promise;
+    writeFileSync(script, "((\n".repeat(50_000));
+    edited = true;
+    expect({ output: await new Response(child.stdout).text(), error: await new Response(child.stderr).text(), code: await child.exited })
+      .toEqual({ output: "changed\n", error: "", code: 0 });
+  } finally {
+    server.stop(true);
+    rmSync(root, { recursive: true, force: true });
+  }
+});

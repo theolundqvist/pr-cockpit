@@ -1,6 +1,10 @@
 #!/usr/bin/env bash
 set -euo pipefail
 
+# Bash reads a script while running it, so a listener would execute whatever an edit left at its offset. Inside
+# braces the whole file is parsed first, and the closing exit keeps bash from reading on.
+{
+
 usage() {
   local status=${1:-2}
   cat >&2 <<'EOF'
@@ -1368,3 +1372,5 @@ case "$mode" in
     curl --noproxy '*' -sS --fail-with-body "${args[@]}" "$base_url/logs"
     ;;
 esac
+exit
+}
