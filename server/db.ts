@@ -13,6 +13,7 @@ import {
 import type { PrIndexEntry } from "./review.ts";
 import { SCHEMA_EPOCH } from "./schemaEpoch.ts";
 import { prKey } from "./prKey.ts";
+import { readReplicaTables, REPLICA_TABLES, type InboxReplica } from "./replicaTables.ts";
 import { extractGithubMedia } from "./githubMedia.ts";
 import { descriptionDigest } from "../shared/descriptionDigest.js";
 
@@ -2547,22 +2548,8 @@ export function githubHotPrs(nowMs = Date.now(), credential = "user"): GithubHot
   `).all(new Date(nowMs - HOUR_MS).toISOString(), credential);
 }
 
-const REPLICA_TABLES = [
-  "prs",
-  "archived_prs",
-  "pr_index",
-  "pr_rank",
-  "pr_merge_approvals",
-  "pr_review_handoffs",
-  "pr_merging_marks",
-  "repo_users",
-  "fixer_agents",
-] as const;
-
-export type InboxReplica = Record<(typeof REPLICA_TABLES)[number], Array<Record<string, unknown>>>;
-
 export function readInboxReplica(): InboxReplica {
-  return Object.fromEntries(REPLICA_TABLES.map((table) => [table, db.query(`SELECT * FROM ${table}`).all()])) as InboxReplica;
+  return readReplicaTables(db);
 }
 
 function replicaBinding(value: unknown): SQLQueryBindings {

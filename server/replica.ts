@@ -1,12 +1,14 @@
 import { reviewRoute } from "./reviewRoutes.ts";
 import type { Subprocess } from "bun";
 import { reconnectRendererEventClients } from "./cockpitServer.ts";
-import { getPr, getSetting, listFailedMergeKeys, listPrs, readInboxReplica, replaceInboxReplica, setSetting, type InboxReplica, type PrRow } from "./db.ts";
+import { db, getPr, getSetting, listFailedMergeKeys, listPrs, replaceInboxReplica, setSetting, type PrRow } from "./db.ts";
 import { prefetchDetailImages, setReplicaImageFetcher } from "./imageproxy.ts";
 import { inboxRowChanged } from "./inboxRowChange.ts";
 import { observePrNotifications } from "./notifications.ts";
 import { setLastPollAt, lastPollAt } from "./poller.ts";
 import { invalidateInbox, invalidatePr, publishPollCompleted } from "./rendererInvalidation.ts";
+import type { ReplicaSnapshotRequest, ReplicaSnapshotResponse } from "./replicaSnapshotWorker.ts";
+import type { InboxReplica } from "./replicaTables.ts";
 import { configuredReplicaSshHost, pendingReviewsEnabled, readSettings, safeMergeApprovalEnabled, writeSettings } from "./settings.ts";
 
 const SOURCE_PORT = Number(Bun.env.COCKPIT_PROXY_PORT ?? 4820);
@@ -40,7 +42,7 @@ const LOCAL_API_PATHS = new Set([
 // Replicas never copy the source's executable mutation queue; they mirror only which PRs' latest merge failed.
 const FAILED_MERGES_SETTING = "replica_failed_merges";
 
-type ReplicaSnapshot = {
+export type ReplicaSnapshot = {
   revision: string;
   lastPollAt: string | null;
   viewerLogin: string | null;
@@ -382,46 +384,47 @@ export async function startReplicaSync(): Promise<() => void> {
   };
 }
 
-function snapshotViewerLogin(tables: InboxReplica): string | null {
-  for (const row of tables.prs) {
-    try {
-      const parsed: unknown = JSON.parse(String(row.detail_json));
-      if (parsed && typeof parsed === "object" && "viewerLogin" in parsed) {
-        const login = parsed.viewerLogin;
-        if (typeof login === "string" && login) return login;
-      }
-    } catch {}
+let snapshotWorker: Worker | null = null;
+let snapshotSequence = 0;
+const pendingSnapshots = new Map<number, PromiseWithResolvers<ReplicaSnapshotResponse>>();
+
+// Each sync reads, hashes and compresses every inbox row (17 MB on a busy source), which froze all other
+// requests for a third of a second every five seconds, so a worker with its own read connection does it.
+function buildReplicaSnapshot(request: Omit<ReplicaSnapshotRequest, "id">): Promise<ReplicaSnapshotResponse> {
+  if (!snapshotWorker) {
+    const worker = new Worker(new URL("./replicaSnapshotWorker.ts", import.meta.url).href);
+    worker.onmessage = (event: MessageEvent<ReplicaSnapshotResponse>) => {
+      pendingSnapshots.get(event.data.id)?.resolve(event.data);
+      pendingSnapshots.delete(event.data.id);
+    };
+    worker.onerror = (event) => {
+      worker.terminate();
+      snapshotWorker = null;
+      for (const pending of pendingSnapshots.values()) pending.reject(new Error(`Replica snapshot failed: ${event.message}`));
+      pendingSnapshots.clear();
+    };
+    worker.unref();
+    snapshotWorker = worker;
   }
-  return null;
+  const id = ++snapshotSequence;
+  const pending = Promise.withResolvers<ReplicaSnapshotResponse>();
+  pendingSnapshots.set(id, pending);
+  snapshotWorker.postMessage({ id, ...request } satisfies ReplicaSnapshotRequest);
+  return pending.promise;
 }
 
-export function replicaSnapshotResponse(request: Request): Response {
+export async function replicaSnapshotResponse(request: Request): Promise<Response> {
   if (replicaEnabled()) return Response.json({ error: "A replica cannot serve as a replica source" }, { status: 409 });
-  const tables = readInboxReplica();
-  const viewerLogin = snapshotViewerLogin(tables);
-  const failedMergeKeys = [...listFailedMergeKeys()];
-  const mergeApprovalEnabled = safeMergeApprovalEnabled();
-  const revision = `"${Bun.hash(JSON.stringify({ tables, viewerLogin, failedMergeKeys, mergeApprovalEnabled })).toString(16)}"`;
-  const headers = {
-    etag: revision,
-    "x-pr-cockpit-last-poll-at": lastPollAt ?? "",
-  };
-  if (request.headers.get("if-none-match") === revision) return new Response(null, { status: 304, headers });
-  const snapshot: ReplicaSnapshot = {
-    revision,
-    lastPollAt,
-    viewerLogin,
-    failedMergeKeys,
-    safeMergeApprovalEnabled: mergeApprovalEnabled,
-    tables,
-  };
-  const body = new Blob([JSON.stringify(snapshot)]).stream().pipeThrough(new CompressionStream("gzip"));
-  return new Response(body, {
-    headers: {
-      ...headers,
-      "content-encoding": "gzip",
-    },
+  const polledAt = lastPollAt;
+  const { revision, body } = await buildReplicaSnapshot({
+    databasePath: db.filename,
+    knownRevision: request.headers.get("if-none-match"),
+    lastPollAt: polledAt,
+    failedMergeKeys: [...listFailedMergeKeys()],
+    safeMergeApprovalEnabled: safeMergeApprovalEnabled(),
   });
+  const headers = { etag: revision, "x-pr-cockpit-last-poll-at": polledAt ?? "" };
+  return body ? new Response(body, { headers: { ...headers, "content-encoding": "gzip" } }) : new Response(null, { status: 304, headers });
 }
 
 export function isLocalReplicaRequest(request: Request, url: URL): boolean {
