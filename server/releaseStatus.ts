@@ -1,5 +1,5 @@
 import type { ReleaseStatusConfig } from "../shared/releaseStatusConfig.ts";
-import { listActionWorkflows, listWorkflowRunsMatching, type WorkflowRunRow } from "./db.ts";
+import { listActionWorkflows, listWorkflowRunsForPaths, listWorkflowRunsMatching, type WorkflowRunRow } from "./db.ts";
 import { getViewerLogin, readRepositoryJson } from "./github.ts";
 import { refreshWorkflowRuns } from "./runLogs.ts";
 
@@ -155,7 +155,7 @@ async function stagingBackendReleasedAt(config: ReleaseStatusConfig): Promise<st
   if (!path || !sender) return null;
   const workflow = listActionWorkflows([config.repo]).find((item) => item.path === path);
   if (workflow) await refreshWorkflowRuns(config.repo, workflow.workflow_id).catch(() => 0);
-  return latestBackendReceiptAt(listWorkflowRunsMatching({ repo: config.repo, branch: "", workflows: [path] }, RECEIPT_SCAN), path, sender);
+  return latestBackendReceiptAt(listWorkflowRunsForPaths([config.repo], [path], RECEIPT_SCAN), path, sender);
 }
 
 async function stagingStatus(config: ReleaseStatusConfig): Promise<ReleaseStatus["staging"]> {
