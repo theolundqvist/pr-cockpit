@@ -862,12 +862,18 @@ let kitchenHistorySeeded = false;
 export type KitchenHistoryRow = PrIndexRow & { merge_attribution?: string | null };
 export function listKitchenHistory(limit: number, offset: number, withMergeAttribution = false): KitchenHistoryRow[] {
   // Recover pre-existing history from details already on disk; never fetch GitHub here.
-  if (!kitchenHistorySeeded) db.exec(`INSERT OR IGNORE INTO kitchen_prs (repo, number)
+  // It parses every cached detail (15 s on a large cache), so it runs once per install: from then on
+  // rememberKitchenPr records each write, and turning the section off, which stops that, asks for it again.
+  const recorded = getSetting("cooking_section_enabled") === "true";
+  if (!kitchenHistorySeeded && !(recorded && getSetting("kitchen_history_seeded") === "true")) {
+    db.exec(`INSERT OR IGNORE INTO kitchen_prs (repo, number)
     SELECT repo, number FROM prs WHERE EXISTS (
       SELECT 1 FROM json_each(detail_json, '$.labels.nodes') WHERE lower(trim(json_extract(value, '$.name'))) LIKE 'kitchen:%'
     ) UNION SELECT repo, number FROM pr_detail_cache WHERE EXISTS (
       SELECT 1 FROM json_each(detail_json, '$.labels.nodes') WHERE lower(trim(json_extract(value, '$.name'))) LIKE 'kitchen:%'
     )`);
+    if (recorded) setSetting("kitchen_history_seeded", "true");
+  }
   kitchenHistorySeeded = true;
   const fields = `json_array(json_extract(d.detail_json, '$.viewerLogin'), json_extract(d.detail_json, '$.mergedBy'),
     json_extract(d.detail_json, '$.orderedBy'), json_type(d.detail_json, '$.mergedBy') IS NOT NULL, json_type(d.detail_json, '$.orderedBy') IS NOT NULL)`;

@@ -703,6 +703,7 @@ export function writeSettings(
     const enabled = patch.cooking_section_enabled === true ? "true" : "false";
     if (getSetting("cooking_section_enabled") !== enabled) {
       setSetting("cooking_section_enabled", enabled);
+      if (enabled === "false") setSetting("kitchen_history_seeded", "false");
       invalidateSettings();
     }
   }
