@@ -847,3 +847,54 @@ test("a mirrorless replica's inbox counts converge to its source's generated-fil
     rmSync(root, { recursive: true, force: true });
   }
 });
+
+test("a slow ssh handshake connects instead of being restarted, while requests fail early", async () => {
+  const root = mkdtempSync(join(tmpdir(), "pr-cockpit-replica-slow-tunnel-"));
+  const sourcePort = reservePort();
+  const bin = join(root, "bin");
+  const spawns = join(root, "spawns");
+  mkdirSync(bin);
+  writeFileSync(join(bin, "ssh"), `#!/usr/bin/env bash\necho spawned >> ${JSON.stringify(spawns)}\nwhile kill -0 "$PPID" 2>/dev/null; do sleep 0.1; done\n`);
+  chmodSync(join(bin, "ssh"), 0o755);
+  const scenario = `
+    const db = await import(${JSON.stringify(new URL("./db.ts", import.meta.url).href)});
+    const { proxyReplicaRequest, replicaStatus, startReplicaSync } = await import(${JSON.stringify(new URL("./replica.ts", import.meta.url).href)});
+    db.setSetting("replica_ssh_host", "fixture-source");
+    setTimeout(() => Bun.serve({
+      port: ${sourcePort},
+      fetch: () => Response.json({ revision: '"one"', lastPollAt: null, viewerLogin: null, tables: db.readInboxReplica() }),
+    }), 8_000);
+    const url = new URL("http://127.0.0.1/api/pr/acme/api/7");
+    const startedAt = Date.now();
+    const [early] = await Promise.all([proxyReplicaRequest(new Request(url), url), startReplicaSync()]);
+    const next = await proxyReplicaRequest(new Request(url), url);
+    const waited = Date.now() - startedAt;
+    while (!replicaStatus().connected && Date.now() - startedAt < 15_000) await Bun.sleep(50);
+    const tunnels = require("node:fs").readFileSync(${JSON.stringify(spawns)}, "utf8").split("\\n").filter(Boolean).length;
+    console.log(JSON.stringify({ early: early.status, next: next.status, startedInTime: waited < 7_000, connected: replicaStatus().connected, tunnels }));
+    process.exit(0);
+  `;
+  try {
+    const child = Bun.spawn([Bun.which("bun") ?? "bun", "-e", scenario], {
+      env: {
+        ...Bun.env,
+        PATH: `${bin}:${Bun.env.PATH}`,
+        COCKPIT_DATA_DIR: join(root, "replica"),
+        COCKPIT_MOCK: "",
+        COCKPIT_REPLICA_SSH_HOST: "fixture-source",
+        COCKPIT_REPLICA_LOCAL_PORT: String(sourcePort),
+      },
+      stdout: "pipe",
+      stderr: "pipe",
+    });
+    const [exitCode, stdout, stderr] = await Promise.all([
+      child.exited,
+      new Response(child.stdout).text(),
+      new Response(child.stderr).text(),
+    ]);
+    if (exitCode !== 0) throw new Error(stderr);
+    expect(JSON.parse(stdout.trim().split("\n").at(-1)!)).toEqual({ early: 503, next: 503, startedInTime: true, connected: true, tunnels: 1 });
+  } finally {
+    rmSync(root, { recursive: true, force: true });
+  }
+}, 30_000);

@@ -14,6 +14,10 @@ import { configuredReplicaSshHost, pendingReviewsEnabled, readSettings, safeMerg
 const SOURCE_PORT = Number(Bun.env.COCKPIT_PROXY_PORT ?? 4820);
 const TUNNEL_PORT = Number(Bun.env.COCKPIT_REPLICA_LOCAL_PORT ?? 48203);
 const SYNC_INTERVAL_MS = 5_000;
+// A handshake with a busy source has taken 16 seconds; giving up sooner restarts it forever.
+const TUNNEL_START_MS = 60_000;
+// Requests and server start stop waiting sooner; the handshake goes on without them.
+const TUNNEL_WAIT_MS = 5_000;
 // A healthy sync ends within the tunnel wait plus the inbox fetch deadline; no success for longer means the loop stalled.
 const SYNC_STALL_MS = 120_000;
 // Rows render media from the replicated PR table, so their viewer reads the same copy.
@@ -196,7 +200,8 @@ function ensureSourceEvents(): void {
 
 async function waitForTunnel(process: Subprocess<"ignore", "ignore", "pipe">): Promise<void> {
   let failure: unknown = null;
-  for (let attempt = 0; attempt < 50; attempt++) {
+  const deadline = Date.now() + TUNNEL_START_MS;
+  while (Date.now() < deadline) {
     if (process.exitCode !== null) throw new Error(`SSH tunnel exited with code ${process.exitCode}`);
     try {
       const response = await fetch(sourceUrl("/healthz"), { signal: AbortSignal.timeout(1_000) });
@@ -214,11 +219,26 @@ async function waitForTunnel(process: Subprocess<"ignore", "ignore", "pipe">): P
 // source is unreachable, a request fails at once instead of waiting out another start; the sync loop retries it.
 async function ensureTunnel(retry = false): Promise<Tunnel> {
   if (tunnelFailure && !retry) throw tunnelFailure;
-  if (tunnel && tunnel.process.exitCode === null) {
-    const current = tunnel;
+  if (!tunnel || tunnel.process.exitCode !== null) tunnel = startTunnel();
+  const current = tunnel;
+  if (retry) {
     await current.ready;
     return current;
   }
+  const { promise: expired, reject } = Promise.withResolvers<never>();
+  const timer = setTimeout(() => {
+    tunnelFailure = new Error("SSH tunnel is still connecting");
+    reject(tunnelFailure);
+  }, TUNNEL_WAIT_MS);
+  try {
+    await Promise.race([current.ready, expired]);
+  } finally {
+    clearTimeout(timer);
+  }
+  return current;
+}
+
+function startTunnel(): Tunnel {
   const host = replicaSshHost();
   if (!host) throw new Error("No replica SSH host configured");
   const process = Bun.spawn([
@@ -231,23 +251,25 @@ async function ensureTunnel(retry = false): Promise<Tunnel> {
     "-L", `127.0.0.1:${TUNNEL_PORT}:127.0.0.1:${SOURCE_PORT}`,
     host,
   ], { stdin: "ignore", stdout: "ignore", stderr: "pipe" });
-  const current: Tunnel = { process, ready: waitForTunnel(process) };
-  tunnel = current;
+  const current: Tunnel = {
+    process,
+    ready: waitForTunnel(process).then(() => {
+      tunnelFailure = null;
+      state = { ...state, host, connected: true, lastError: null };
+    }, (error) => {
+      tunnelFailure = error instanceof Error ? error : new Error(String(error));
+      dropTunnel(current);
+      throw error;
+    }),
+  };
+  // A request may have stopped waiting; the sync loop logs the failure.
+  current.ready.catch(() => {});
   process.exited.then(async (code) => {
     const error = (await new Response(process.stderr).text()).trim();
     if (tunnel !== current) return;
     state = { ...state, connected: false, lastError: error || `SSH tunnel exited with code ${code}` };
     tunnel = null;
   });
-  try {
-    await current.ready;
-  } catch (error) {
-    tunnelFailure = error instanceof Error ? error : new Error(String(error));
-    dropTunnel(current);
-    throw error;
-  }
-  tunnelFailure = null;
-  state = { ...state, host, connected: true, lastError: null };
   return current;
 }
 
@@ -375,7 +397,7 @@ export async function startReplicaSync(): Promise<() => void> {
     });
   });
   for (const row of listPrs()) prefetchDetailImages(JSON.parse(row.detail_json));
-  await syncReplica();
+  await Promise.race([syncReplica(), Bun.sleep(TUNNEL_WAIT_MS)]);
   syncTimer = setInterval(() => void syncReplica(), SYNC_INTERVAL_MS);
   return () => {
     setReplicaImageFetcher(null);
