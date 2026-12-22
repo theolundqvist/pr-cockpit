@@ -714,9 +714,8 @@ refresh_run() {
 }
 wait_for_run_completion() {
   local interval=$1 payload state reconcile_attempt="" polls=0
-  # Webhooks keep a followed run current; the periodic reread only repairs a missed event, and at
-  # one poll a second each reread spent a job list and a run read every 30 seconds per listener.
-  local refresh_polls=${COCKPIT_RUN_REFRESH_POLLS:-300}
+  # Webhooks keep a followed run current; this reread every five minutes only repairs a missed event.
+  local refresh_polls=${COCKPIT_RUN_REFRESH_POLLS:-30}
   refresh_run || true
   payload=$(fetch_run_json)
   while true; do
@@ -772,7 +771,7 @@ if [[ "$ref" =~ $repo_pattern && ( "$command" = "cache-run" || "$command" = "lis
   fi
   [[ -n "$run_id" ]] || usage
   run_json_url="$run_api/runs"
-  wait_for_run_completion "${COCKPIT_LISTEN_INTERVAL:-1}"
+  wait_for_run_completion "${COCKPIT_LISTEN_INTERVAL:-10}"
   curl --noproxy '*' -sS --fail-with-body --get --data-urlencode "runId=$run_id" "$run_json_url"
   exit
 fi
@@ -782,7 +781,7 @@ if [[ -z "$ref" ]]; then
   repo=$(current_repo || true)
   [[ -n "$repo" ]] || { echo "pr-cockpit: current repository is unknown; use pr://owner/repo/N" >&2; exit 2; }
   if [[ "$command" = "listen" ]]; then
-    wait_for_change index_fingerprint "${COCKPIT_LISTEN_INTERVAL:-5}"
+    wait_for_change index_fingerprint "${COCKPIT_LISTEN_INTERVAL:-10}"
   fi
   payload=$(curl --noproxy '*' -sS --fail-with-body "http://127.0.0.1:$port/api/pr-index")
   count=$(json_transform repo-count "$repo" <<<"$payload")
@@ -904,10 +903,10 @@ fi
 
 if [[ "$command" = "listen" ]]; then
   if [[ -n "$run_id" ]]; then
-    wait_for_run_completion "${COCKPIT_LISTEN_INTERVAL:-1}"
+    wait_for_run_completion "${COCKPIT_LISTEN_INTERVAL:-10}"
   else
     [[ -n "$since" ]] || since=$(date -u +%Y-%m-%dT%H:%M:%SZ)
-    wait_for_pr_change "${COCKPIT_LISTEN_INTERVAL:-1}"
+    wait_for_pr_change "${COCKPIT_LISTEN_INTERVAL:-10}"
   fi
 fi
 
@@ -925,7 +924,7 @@ if [[ "$command" = "listen" && ( "$mode" = "summary" || "$mode" = "json" ) ]]; t
     response=$(curl --noproxy '*' -sS -w $'\n%{http_code}' "${args[@]}" "$base_url") || exit $?
     status=${response##*$'\n'}
     if [[ "$status" = "409" ]]; then
-      sleep "${COCKPIT_LISTEN_INTERVAL:-1}"
+      sleep "${COCKPIT_LISTEN_INTERVAL:-10}"
       listen_deadline
       continue
     fi
