@@ -57,7 +57,7 @@ import {
   type GithubRestCoverage,
   type GithubUsageSource,
 } from "./githubUsage.ts";
-import { readSettings, restFallbackEnabled, restUsageEnabled, settingsRepos } from "./settings.ts";
+import { configuredReplicaSshHost, readSettings, restFallbackEnabled, restUsageEnabled, settingsRepos } from "./settings.ts";
 import { mergeAttributionWanted } from "./notifications.ts";
 import { createConcurrencyLimit } from "./concurrency.ts";
 import { mergeabilityPending } from "./mergeabilityRetry.ts";
@@ -326,7 +326,7 @@ async function userAuthentication(): Promise<Authentication> {
 }
 
 async function appAuthentication(repo: string): Promise<Authentication | null> {
-  if (readSettings().replica_ssh_host) throw new Error("GitHub access is disabled while PR Cockpit uses an SSH replica");
+  if (configuredReplicaSshHost()) throw new Error("GitHub access is disabled while PR Cockpit uses an SSH replica");
   const sequence = ++appReadSequence;
   let authentication: GithubAppAuthentication | null;
   let providerFailed = false;
@@ -860,7 +860,7 @@ export async function startGithubSetup(scopes: readonly string[] = ["repo", "wor
 
 export async function ghToken(): Promise<string> {
   if (mockGithub) return "fixture-token";
-  if (readSettings().replica_ssh_host) throw new Error("GitHub access is disabled while PR Cockpit uses an SSH replica");
+  if (configuredReplicaSshHost()) throw new Error("GitHub access is disabled while PR Cockpit uses an SSH replica");
   return liveGithubToken();
 }
 

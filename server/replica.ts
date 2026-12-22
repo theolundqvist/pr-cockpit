@@ -7,7 +7,7 @@ import { inboxRowChanged } from "./inboxRowChange.ts";
 import { observePrNotifications } from "./notifications.ts";
 import { setLastPollAt, lastPollAt } from "./poller.ts";
 import { invalidateInbox, invalidatePr, publishPollCompleted } from "./rendererInvalidation.ts";
-import { pendingReviewsEnabled, readSettings, safeMergeApprovalEnabled, writeSettings } from "./settings.ts";
+import { configuredReplicaSshHost, pendingReviewsEnabled, readSettings, safeMergeApprovalEnabled, writeSettings } from "./settings.ts";
 
 const SOURCE_PORT = Number(Bun.env.COCKPIT_PROXY_PORT ?? 4820);
 const TUNNEL_PORT = Number(Bun.env.COCKPIT_REPLICA_LOCAL_PORT ?? 48203);
@@ -133,7 +133,7 @@ let syncInFlight: Promise<void> | null = null;
 let sourceEvents: WebSocket | null = null;
 
 export function replicaSshHost(): string {
-  return readSettings().replica_ssh_host;
+  return configuredReplicaSshHost();
 }
 
 export function replicaEnabled(): boolean {

@@ -1532,6 +1532,69 @@ describe("agent PR summary", () => {
     }
   });
 
+  test("a polled agent answer shows every stored change on the next read", async () => {
+    const repo = "cockpit-test/polled-answer";
+    const number = 987654399;
+    const head = "a".repeat(40);
+    const row = trackedPrRow({ repo, number, fetchedAt: new Date().toISOString() });
+    const store = (change: object, columns: object = {}) =>
+      upsertPr({ ...row, ...columns, detail_json: JSON.stringify({ ...JSON.parse(row.detail_json), ...change }) });
+    const handler = buildFetchHandler(4820, { fetchGithubQuota: async () => null as never, refreshPr: async () => {} });
+    const read = async () => {
+      const { snapshot, ...summary } = await (await handler(new Request(`http://127.0.0.1:4820/api/agent/pr/${repo}/${number}?format=json&comments=1`))).json() as any;
+      return { summary, snapshot };
+    };
+    const run = (status: string, conclusion: string | null) => upsertWorkflowRun({
+      repo, run_id: 71, run_attempt: 1, pr_number: number, head_sha: head, head_branch: "feature",
+      workflow_name: "CI", workflow_path: "ci.yml", status, conclusion, event_at: "2026-12-22T10:00:00Z", html_url: null,
+    });
+    const thread = {
+      id: "thread", isResolved: false, isOutdated: false, path: "a.ts", line: 1,
+      comments: { nodes: [{ author: { login: "octocat" }, body: "please fix", createdAt: "2026-12-22T10:00:00Z", diffHunk: "" }] },
+    };
+    const checks = { lastCommit: { nodes: [{ commit: { statusCheckRollup: { state: "FAILURE", contexts: { nodes: [{
+      __typename: "CheckRun", databaseId: 72, name: "gate", status: "COMPLETED", conclusion: "FAILURE", detailsUrl: null, isRequired: true,
+    }] } } } }] } };
+    try {
+      store(checks);
+      const changes: Array<[string, () => void, object]> = [
+        // A resolved or new thread can be stored without a newer fetch time.
+        ["comment", () => store({ ...checks, reviewThreads: { nodes: [thread] } }), { openComments: [{ path: "a.ts", comments: [{ body: "please fix" }] }] }],
+        ["conflict", () => store({ ...checks, mergeStateStatus: "DIRTY" }, { merge_state_status: "DIRTY" }), { merge: "DIRTY", openComments: [] }],
+        ["run started", () => run("in_progress", null), { ci: { workflowRuns: [{ id: 71, status: "in_progress" }] } }],
+        ["run finished", () => run("completed", "failure"), { ci: { workflowRuns: [{ id: 71, status: "completed", conclusion: "failure", holds: "PENDING" }] } }],
+        ["run jobs", () => markWorkflowRunJobsFetched(repo, 71, 1), { ci: { workflowRuns: [{ holds: "FAILURE" }] } }],
+        ["job log", () => {
+          upsertRunJob({
+            repo, job_id: 72, run_id: 71, run_attempt: 1, head_sha: head, head_branch: "feature", workflow_name: "CI", name: "gate",
+            status: "completed", conclusion: "failure", started_at: null, completed_at: null, html_url: null, runner_name: null,
+            runner_group_name: null, labels_json: "[]", failed_step: null,
+          });
+          saveRunJobLog(repo, 72, 71, 1, head, Bun.gzipSync(Buffer.from("log")), 3);
+        }, { ci: { complete: false, checks: [{ name: "gate", logBytes: 3 }] } }],
+        ["catalog", () => { renewActionsLease(repo, number, head); markActionsLeaseBootstrapped(repo, number, head); }, { ci: { state: "FAILURE", complete: true } }],
+        ["merging mark", () => setMergingMark(repo, number, true), { markedMerging: true }],
+        ["handoff", () => setReviewHandoff(repo, number, head), { readyForReview: true }],
+        ["merge", () => store({ ...checks, state: "MERGED" }, { state: "MERGED" }), { state: "MERGED", markedMerging: false, readyForReview: false }],
+      ];
+      let before = (await read()).summary;
+      for (const [name, change, expected] of changes) {
+        expect((await read()).summary, `${name}: unchanged`).toEqual(before);
+        change();
+        const { summary } = await read();
+        expect(summary, name).toMatchObject(expected);
+        expect(summary, name).not.toEqual(before);
+        before = summary;
+      }
+      recordPrWebhookActivity(repo, number, new Date(Date.now() + 1_000).toISOString());
+      expect((await read()).snapshot).toMatchObject({ freshness: "outdated", newerActivityAt: expect.any(String) });
+    } finally {
+      setMergingMark(repo, number, false);
+      setReviewHandoff(repo, number, null);
+      for (const table of ["prs", "workflow_runs", "run_jobs", "actions_leases", "pr_webhook_activity"]) db.query(`DELETE FROM ${table} WHERE repo = ?`).run(repo);
+    }
+  });
+
   test("agent reads join known newer activity and fresh responses reject a webhook arriving during refresh", async () => {
     const repo = "test/known-newer";
     const number = 1;

@@ -68,6 +68,7 @@ import {
   upsertCachedPrDetail,
   upsertPrIndex,
   githubHotPrs,
+  prAnswerRevision,
   type GithubHotPr,
   type MutationRow,
   type PrIndexRow,
@@ -214,12 +215,25 @@ function hotPrLabel(hot: GithubHotPr): string {
   return `${hot.pr} (${hot.calls} charged core REST calls in the last 60m, mostly ${hot.source})`;
 }
 
+// Ranking an hour of calls reads tens of thousands of rows, and every agent read reports it.
+const HOT_PRS_TTL_MS = 60_000;
+const hotPrsByCredential = new Map<string, { at: number; prs: GithubHotPr[] }>();
+function recentHotPrs(credential: string): GithubHotPr[] {
+  const now = Date.now();
+  let ranked = hotPrsByCredential.get(credential);
+  if (!ranked || now - ranked.at >= HOT_PRS_TTL_MS) {
+    ranked = { at: now, prs: githubHotPrs(now, credential) };
+    hotPrsByCredential.set(credential, ranked);
+  }
+  return ranked.prs;
+}
+
 // hotPrs: name the PR spending core quota when core is exhausted or cooling down.
 function githubErrorResponse(error: unknown, message = "GitHub request failed", options: { hotPrs?: boolean } = {}): Response {
   if (error instanceof GitLabError) return json({ error: error.message }, error.status);
   if (!(error instanceof GithubRequestError)) return json({ error: message }, 502);
   const hotPrs = options.hotPrs && error.kind === "quota" && error.resource === "core"
-    ? githubHotPrs(Date.now(), error.credential ?? "user") : null;
+    ? recentHotPrs(error.credential ?? "user") : null;
   const hottest = hotPrs?.[0];
   const response = json({
     error: error.status === 404 ? "GitHub resource not found or inaccessible"
@@ -1157,7 +1171,6 @@ export function snapshotStatus(fetchedAt: string, lastWebhookAt: string | null, 
 async function handlePrDetail(
   repoName: string, num: number,
   runtime: HttpRuntime,
-  agentRead = false,
   awaitFresh = false,
   prefetch = false,
   recordView = true,
@@ -1166,8 +1179,8 @@ async function handlePrDetail(
     const cached = cachedPrSnapshot(repoName, num);
     return cached ? json(withBaseBranchPr(repoName, num, JSON.parse(cached.row.detail_json))) : notPreloaded();
   }
-  if ((recordView || agentRead) && !isMockGithub && !isGitLab(repoName)) void fetchMirror(repoName).catch(() => {});
-  if (recordView && !agentRead) {
+  if (recordView) {
+    if (!isMockGithub && !isGitLab(repoName)) void fetchMirror(repoName).catch(() => {});
     notePrViewed(repoName, num);
     trackStep("pr-opened");
   }
@@ -1177,7 +1190,6 @@ async function handlePrDetail(
     let detail = JSON.parse(snapshot.row.detail_json);
     const nowMs = Date.now();
     const lastWebhookAt = lastWebhookAtForPr(repoName, num);
-    let agentSnapshot = snapshotStatus(snapshot.row.fetched_at, lastWebhookAt);
     const stale = snapshot.tracked
       ? trackedDetailIsStale(snapshot.row.fetched_at, nowMs, lastWebhookAt, runtime.webhookCoveredSince(repoName))
       : nowMs - Date.parse(snapshot.row.fetched_at) > UNTRACKED_STALE_MS;
@@ -1187,23 +1199,6 @@ async function handlePrDetail(
       nowMs,
     );
     const revalidate = snapshot.tracked ? runtime.revalidateTrackedPr : runtime.revalidateCachedPrDetail;
-    if (agentRead) {
-      if (agentSnapshot.freshness === "outdated" || stale || mergeabilityStale) {
-        const revalidation = revalidate(repoName, num, "agent read");
-        // Age alone can refresh in the background; known newer activity must be joined.
-        if (agentSnapshot.newerActivityAt) {
-          // The revalidator reports failures; retain an explicitly outdated cache on quota/outage.
-          const refreshError = await revalidation.then(() => null, (error) => error instanceof Error ? error.message : String(error));
-          snapshot = cachedPrSnapshot(repoName, num);
-          if (snapshot) {
-            detail = JSON.parse(snapshot.row.detail_json);
-            agentSnapshot = snapshotStatus(snapshot.row.fetched_at, lastWebhookAtForPr(repoName, num));
-            if (refreshError !== null && agentSnapshot.newerActivityAt) agentSnapshot.refreshError = refreshError;
-          }
-        }
-      }
-      return json({ ...withBaseBranchPr(repoName, num, detail), agentSnapshot });
-    }
     if (!stale && !mergeabilityStale) return json(withBaseBranchPr(repoName, num, detail));
     // A tracked refresh also re-reads the Actions catalog and takes seconds, so paint the
     // stored snapshot now. The UI follows up with ?fresh=1, which joins this revalidation.
@@ -1223,23 +1218,13 @@ async function handlePrDetail(
   }
 
   try {
-    if (agentRead) {
-      await runtime.revalidateCachedPrDetail(repoName, num, "agent read");
-      const stored = cachedPrSnapshot(repoName, num);
-      if (!stored) return json({ error: "PR snapshot unavailable" }, 503);
-      return json({
-        ...withBaseBranchPr(repoName, num, JSON.parse(stored.row.detail_json)),
-        agentSnapshot: snapshotStatus(stored.row.fetched_at, lastWebhookAtForPr(repoName, num)),
-      });
-    }
     const snapshotCutoffAt = new Date().toISOString();
-    const detail = await runtime.fetchPrDetail(repoName, num, agentRead ? "agent read" : "app detail");
-    if (recordView || agentRead) {
+    const detail = await runtime.fetchPrDetail(repoName, num, "app detail");
+    if (recordView) {
       const actionsCatalog = runtime.cacheGithubActionsForCommit(repoName, num, detail.checksHeadOid ?? detail.headRefOid, undefined, true, detail.lastCommit)
         .catch((error) => console.error(`Actions coverage refresh failed for ${repoName}#${num}:`, error));
-      // Agent summaries wait for logs; the PR view paints before the catalog finishes.
-      if (agentRead) await actionsCatalog;
-      else void actionsCatalog.then(() => invalidatePr(repoName, num));
+      // The PR view paints before the catalog finishes.
+      void actionsCatalog.then(() => invalidatePr(repoName, num));
     }
     upsertCachedPrDetail({
       repo: repoName,
@@ -1250,12 +1235,80 @@ async function handlePrDetail(
     });
     prefetchDetailImages(detail);
     const stored = cachedPrSnapshot(repoName, num)!.row;
-    const response = withBaseBranchPr(repoName, num, JSON.parse(stored.detail_json));
-    return json(agentRead ? { ...response, agentSnapshot: snapshotStatus(stored.fetched_at, lastWebhookAtForPr(repoName, num)) } : response);
+    return json(withBaseBranchPr(repoName, num, JSON.parse(stored.detail_json)));
   } catch (err) {
     console.error(`detail fetch failed for ${repoName}#${num}:`, err);
-    return githubErrorResponse(err, "GitHub request failed", { hotPrs: agentRead });
+    return githubErrorResponse(err);
   }
+}
+
+type AgentPrAnswer = {
+  checksHead: string;
+  revision: string;
+  fetchedAt: string;
+  tracked: boolean;
+  mergeability: MergeabilityFields;
+  state: PrAgentState;
+  stateJson: Buffer;
+};
+const AGENT_ANSWER_LIMIT = 256;
+const agentAnswers = new Map<string, AgentPrAnswer>();
+
+// The stored PR as agents read it, rebuilt only after a write that can change it: a hundred listeners
+// polling unchanged PRs must not parse and serialize them again on every poll.
+function agentPrAnswer(repo: string, num: number): AgentPrAnswer | null {
+  const key = prKey({ repo, number: num });
+  const known = agentAnswers.get(key);
+  if (known && known.revision === prAnswerRevision(repo, num, known.checksHead)) return known;
+  agentAnswers.delete(key);
+  const snapshot = cachedPrSnapshot(repo, num);
+  if (!snapshot) return null;
+  if (!isMockGithub && !isGitLab(repo)) void fetchMirror(repo).catch(() => {});
+  const detail = JSON.parse(snapshot.row.detail_json) as PrDetail;
+  const checksHead = detail.checksHeadOid ?? detail.headRefOid;
+  const state = buildPrAgentState(`${repo}${reviewNumber(repo, num)}`, detail);
+  const answer = {
+    checksHead,
+    revision: prAnswerRevision(repo, num, checksHead),
+    fetchedAt: snapshot.row.fetched_at,
+    tracked: snapshot.tracked,
+    mergeability: "head_ref" in snapshot.row ? trackedMergeabilityDetail(snapshot.row)
+      : { state: detail.state, isDraft: detail.isDraft, mergeable: detail.mergeable, mergeStateStatus: detail.mergeStateStatus },
+    state,
+    stateJson: Buffer.from(JSON.stringify(state)),
+  };
+  agentAnswers.set(key, answer);
+  if (agentAnswers.size > AGENT_ANSWER_LIMIT) agentAnswers.delete(agentAnswers.keys().next().value!);
+  return answer;
+}
+
+async function readAgentPr(repo: string, num: number, runtime: HttpRuntime): Promise<{ answer: AgentPrAnswer; refreshError: string | null } | Response> {
+  const answer = agentPrAnswer(repo, num);
+  if (!answer) {
+    try {
+      await runtime.revalidateCachedPrDetail(repo, num, "agent read");
+    } catch (err) {
+      console.error(`detail fetch failed for ${repo}#${num}:`, err);
+      return githubErrorResponse(err, undefined, { hotPrs: true });
+    }
+    const stored = agentPrAnswer(repo, num);
+    return stored ? { answer: stored, refreshError: null } : json({ error: "PR snapshot unavailable" }, 503);
+  }
+  const nowMs = Date.now();
+  const lastWebhookAt = lastWebhookAtForPr(repo, num);
+  const { freshness, newerActivityAt } = snapshotStatus(answer.fetchedAt, lastWebhookAt);
+  const stale = answer.tracked
+    ? trackedDetailIsStale(answer.fetchedAt, nowMs, lastWebhookAt, runtime.webhookCoveredSince(repo))
+    : nowMs - Date.parse(answer.fetchedAt) > UNTRACKED_STALE_MS;
+  if (freshness !== "outdated" && !stale && !mergeabilityNeedsRefresh(answer.fetchedAt, answer.mergeability, nowMs)) {
+    return { answer, refreshError: null };
+  }
+  const revalidation = (answer.tracked ? runtime.revalidateTrackedPr : runtime.revalidateCachedPrDetail)(repo, num, "agent read");
+  // Age alone can refresh in the background; known newer activity must be joined.
+  if (!newerActivityAt) return { answer, refreshError: null };
+  // The revalidator reports failures; retain an explicitly outdated cache on quota/outage.
+  const refreshError = await revalidation.then(() => null, (error) => error instanceof Error ? error.message : String(error));
+  return { answer: agentPrAnswer(repo, num) ?? answer, refreshError };
 }
 
 // bulk cache-warming for the inbox: serves only what's already stored, never hits GitHub
@@ -1442,14 +1495,12 @@ function snapshotAge(fetchedAt: string): string {
   return `${Math.floor(seconds / 86_400)}d`;
 }
 
-export function buildPrAgentSummary(
-  ref: string,
-  detail: PrDetail & { agentSnapshot?: AgentSnapshotStatus },
-  quota: GithubQuota | null,
-  newCommentsSince: string | null = null,
-  commentsSince: PrCommentSince[] = [],
-  commentsError: string | null = null,
-): PrAgentSummary {
+// The part of an answer that only a new prAnswerRevision can change; the rest is read per request.
+type PrAgentState = Omit<PrAgentSummary, keyof PrAgentVolatile>;
+type PrAgentVolatile = Pick<PrAgentSummary, "approvedForSafeMerge" | "markedMerging" | "readyForReview" | "pinned" | "snapshot"
+  | "newCommentsSince" | "newComments" | "newCommentsComplete" | "newCommentsError" | "quota">;
+
+function buildPrAgentState(ref: string, detail: PrDetail): PrAgentState {
   const rollup = detail.lastCommit?.nodes?.[0]?.commit?.statusCheckRollup;
   const checksFetched = detail.lastCommit?.nodes?.[0] !== undefined;
   const checkNodes = currentChecks(rollup?.contexts?.nodes ?? []);
@@ -1542,14 +1593,9 @@ export function buildPrAgentSummary(
     state: String(detail.state ?? "UNKNOWN"),
     draft: detail.isDraft === true,
     merge: String(detail.mergeStateStatus ?? detail.mergeable ?? "UNKNOWN"),
-    approvedForSafeMerge: approvedForSafeMerge(repo, number, String(detail.state ?? "UNKNOWN")),
-    markedMerging: detail.state === "OPEN" && hasMergingMark(repo, number),
-    readyForReview: readyForReview(repo, number, detail.state, detail.headRefOid, labelNames(detail)),
-    pinned: getRanks().has(`${repo}#${number}`),
     labels: (detail.labels?.nodes ?? []).map((label) => label.name),
     review: String(detail.reviewDecision ?? "NONE"),
     updatedAt: String(detail.updatedAt ?? ""),
-    snapshot: detail.agentSnapshot ?? null,
     ci: {
       headSha: String(detail.headRefOid ?? ""), checksFetched,
       state: counts.running || workflowsPending ? "PENDING" : counts.failed || workflowsFailed ? "FAILURE"
@@ -1570,18 +1616,48 @@ export function buildPrAgentSummary(
         url: review.databaseId && detail.url ? `${detail.url}#pullrequestreview-${review.databaseId}` : null,
       })),
     reviewsComplete: detail.reviews.pageInfo?.hasNextPage === false,
+  };
+}
+
+function prAgentVolatile(
+  state: PrAgentState,
+  snapshot: AgentSnapshotStatus | null,
+  quota: GithubQuota | null,
+  newCommentsSince: string | null,
+  commentsSince: PrCommentSince[],
+  commentsError: string | null,
+): PrAgentVolatile {
+  const { repo, number } = reviewRef(state.ref)!;
+  return {
+    approvedForSafeMerge: approvedForSafeMerge(repo, number, state.state),
+    markedMerging: state.state === "OPEN" && hasMergingMark(repo, number),
+    readyForReview: readyForReview(repo, number, state.state, state.headSha, state.labels),
+    pinned: getRanks().has(`${repo}#${number}`),
+    snapshot,
     newCommentsSince,
     newComments: commentsSince,
     newCommentsComplete: commentsError === null,
     newCommentsError: commentsError,
     quota: quota && {
       ...quota,
-      hotPrs: githubHotPrs(Date.now(), quota.identity ?? "user"),
+      hotPrs: recentHotPrs(quota.identity ?? "user"),
       identities: quota.identities?.map((identity) => ({
-        ...identity, hotPrs: githubHotPrs(Date.now(), identity.identity),
+        ...identity, hotPrs: recentHotPrs(identity.identity),
       })),
     },
   };
+}
+
+export function buildPrAgentSummary(
+  ref: string,
+  detail: PrDetail & { agentSnapshot?: AgentSnapshotStatus },
+  quota: GithubQuota | null,
+  newCommentsSince: string | null = null,
+  commentsSince: PrCommentSince[] = [],
+  commentsError: string | null = null,
+): PrAgentSummary {
+  const state = buildPrAgentState(ref, detail);
+  return { ...state, ...prAgentVolatile(state, detail.agentSnapshot ?? null, quota, newCommentsSince, commentsSince, commentsError) };
 }
 
 export interface AgentSummaryFormatOptions {
@@ -1803,13 +1879,12 @@ async function handleAgentPr(
   } catch (err) {
     console.error("GitHub quota fetch failed:", err);
   }
-  const detailResponse = await handlePrDetail(repoName, num, runtime, true);
-  if (!detailResponse.ok) return detailResponse;
-  const detail = await detailResponse.json() as unknown as PrDetail & { agentSnapshot: AgentSnapshotStatus };
-  const { refreshError } = detail.agentSnapshot;
-  detail.agentSnapshot = snapshotStatus(detail.agentSnapshot.fetchedAt, lastWebhookAtForPr(repoName, num));
+  const read = await readAgentPr(repoName, num, runtime);
+  if (read instanceof Response) return read;
+  const { answer, refreshError } = read;
+  const fresh = url.searchParams.get("fresh") === "1";
   // A webhook may arrive during revalidation. Listen retries rather than emitting that snapshot.
-  if (url.searchParams.get("fresh") === "1" && detail.agentSnapshot?.newerActivityAt) {
+  if (fresh && snapshotStatus(answer.fetchedAt, lastWebhookAtForPr(repoName, num)).newerActivityAt) {
     return json({ error: "PR snapshot predates known activity" }, 409);
   }
   let commentsSince: PrCommentSince[] = [];
@@ -1823,13 +1898,18 @@ async function handleAgentPr(
       commentsError = reconciliationError(err);
     }
   }
-  detail.agentSnapshot = snapshotStatus(detail.agentSnapshot.fetchedAt, lastWebhookAtForPr(repoName, num));
-  if (refreshError && detail.agentSnapshot.newerActivityAt) detail.agentSnapshot.refreshError = refreshError;
-  if (url.searchParams.get("fresh") === "1" && detail.agentSnapshot.newerActivityAt) {
+  const snapshot = snapshotStatus(answer.fetchedAt, lastWebhookAtForPr(repoName, num));
+  if (refreshError && snapshot.newerActivityAt) snapshot.refreshError = refreshError;
+  if (fresh && snapshot.newerActivityAt) {
     return json({ error: "PR snapshot predates known activity" }, 409);
   }
-  const summary = buildPrAgentSummary(`${repoName}${reviewNumber(repoName, num)}`, detail, quota, newCommentsSince, commentsSince, commentsError);
-  if (format === "json") return json(summary);
+  const volatile = prAgentVolatile(answer.state, snapshot, quota, newCommentsSince, commentsSince, commentsError);
+  if (format === "json") {
+    // Both objects have fields, so replacing the first's closing brace with a comma joins them.
+    const body = Buffer.concat([answer.stateJson.subarray(0, -1), Buffer.from(`,${JSON.stringify(volatile).slice(1)}`)]);
+    return new Response(body, { headers: { "content-type": "application/json" } });
+  }
+  const summary = { ...answer.state, ...volatile };
   return new Response(formatPrAgentSummary(summary, { comments: includeComments, body: includeBody, digest }), {
     headers: { "content-type": "text/markdown; charset=utf-8" },
   });
@@ -4792,7 +4872,7 @@ export function buildFetchHandler(port: number, dependencyOverrides: Partial<Htt
         }
       } else if (req.method === "GET") {
         switch (resource) {
-          case "": return handlePrDetail(repoName, num, runtime, false, url.searchParams.get("fresh") === "1", url.searchParams.get("prefetch") === "1", url.searchParams.get("view") !== "0");
+          case "": return handlePrDetail(repoName, num, runtime, url.searchParams.get("fresh") === "1", url.searchParams.get("prefetch") === "1", url.searchParams.get("view") !== "0");
           case "media": return handlePrMedia(repoName, num);
           case "diff": return handlePrDiff(repoName, num, url);
           case "generated-files": return handlePrGeneratedFiles(repoName, num, url);

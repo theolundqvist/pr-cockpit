@@ -1044,6 +1044,7 @@ test("usage HTTP reports and agent hot PRs preserve independent nullable identit
     };
     const enabled = await readUsage();
     const detail = { title: "Fixture", body: "", state: "OPEN", headRefOid: "a".repeat(40),
+      reviews: { nodes: [], pageInfo: { hasNextPage: false } },
       reviewThreads: { nodes: [], pageInfo: { hasNextPage: false } }, lastCommit: { nodes: [] },
       agentSnapshot: { fetchedAt, freshness: "recent", newerActivityAt: null } };
     const summary = http.buildPrAgentSummary("acme/app#1", detail, resources);
@@ -1076,7 +1077,7 @@ test("usage HTTP reports and agent hot PRs preserve independent nullable identit
   expect(result.disabled.restRecordingEnabled).toBe(false);
   expect(result.disabled.restUsage).toBeNull();
   expect(result.disabled.identities.every((identity: { restUsage: unknown }) => identity.restUsage === null)).toBe(true);
-  expect(Object.keys(result.legacy).sort()).toEqual(["quota", "rest", "restUsage", "search", "usage", "userFallbacks"]);
+  expect(Object.keys(result.legacy).sort()).toEqual(["greptile", "quota", "rest", "restUsage", "search", "usage", "userFallbacks"]);
   expect(result.legacy.usage.localPoints).toBe(2);
   expect(result.legacy.restUsage).toBeNull();
   expect(result.summary.quota.hotPrs).toEqual([{ pr: "acme/app#1", calls: 1, source: "background poll" }]);
