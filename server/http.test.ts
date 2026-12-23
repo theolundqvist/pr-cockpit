@@ -1443,7 +1443,7 @@ describe("agent PR summary", () => {
       scopes.length = 0;
       upsertPr(trackedPrRow({ repo, number, fetchedAt: ago(fetched) }));
       for (const [scope, at] of events) recordPrWebhookActivity(repo, number, ago(at), scope);
-      const summary = await (await handler(new Request(`http://127.0.0.1:4820/api/agent/pr/${repo}/${number}?format=json${query}`))).json();
+      const summary = await (await handler(new Request(`http://127.0.0.1:4820/api/agent/pr/${repo}/${number}?format=json${query}`))).json() as { snapshot: { newerActivityAt: string | null } };
       return { scopes: [...scopes], newer: summary.snapshot.newerActivityAt !== null };
     };
     try {
