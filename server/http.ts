@@ -1006,7 +1006,7 @@ const DETAIL_REVALIDATING_HEADER = "x-cockpit-revalidating";
 // With live webhook coverage every PR event is recorded in pr_webhook_activity, so only a newer
 // event (or the safety net) makes the detail stale.
 const TRACKED_STALE_MS = 60_000;
-const COVERED_STALE_MS = 10 * 60_000;
+const COVERED_STALE_MS = 30 * 60_000;
 const AGENT_SNAPSHOT_RECENT_MS = 5 * 60_000;
 
 export function trackedDetailIsStale(
@@ -1159,13 +1159,19 @@ type AgentSnapshotStatus = {
   refreshError?: string;
 };
 
-export function snapshotStatus(fetchedAt: string, lastWebhookAt: string | null, nowMs = Date.now()): AgentSnapshotStatus {
+export function snapshotStatus(
+  fetchedAt: string,
+  lastWebhookAt: string | null,
+  nowMs = Date.now(),
+  coveredSince: number | null = null,
+): AgentSnapshotStatus {
   const fetchedAtMs = Date.parse(fetchedAt);
   const newerActivityAt = lastWebhookAt && Date.parse(lastWebhookAt) > fetchedAtMs ? lastWebhookAt : null;
   const ageMs = nowMs - fetchedAtMs;
+  const recentMs = coveredSince !== null && coveredSince <= fetchedAtMs ? COVERED_STALE_MS : AGENT_SNAPSHOT_RECENT_MS;
   return {
     fetchedAt,
-    freshness: newerActivityAt || !Number.isFinite(ageMs) || ageMs < 0 || ageMs > AGENT_SNAPSHOT_RECENT_MS ? "outdated" : "recent",
+    freshness: newerActivityAt || !Number.isFinite(ageMs) || ageMs < 0 || ageMs > recentMs ? "outdated" : "recent",
     newerActivityAt,
   };
 }
@@ -1302,8 +1308,8 @@ async function readAgentPr(repo: string, num: number, runtime: HttpRuntime, list
   }
   const nowMs = Date.now();
   const lastWebhookAt = lastWebhookAtForPr(repo, num);
-  const { freshness, newerActivityAt } = snapshotStatus(answer.fetchedAt, lastWebhookAt);
   const coveredSince = runtime.webhookCoveredSince(repo);
+  const { freshness, newerActivityAt } = snapshotStatus(answer.fetchedAt, lastWebhookAt, nowMs, answer.tracked ? coveredSince : null);
   const fetchedAtMs = Date.parse(answer.fetchedAt);
   // Without full webhook coverage, something other than the recorded events may have changed too.
   const scope = newerActivityAt && coveredSince !== null && coveredSince <= fetchedAtMs
@@ -1913,7 +1919,8 @@ async function handleAgentPr(
       commentsError = reconciliationError(err);
     }
   }
-  const snapshot = snapshotStatus(answer.fetchedAt, lastWebhookAtForPr(repoName, num));
+  const snapshot = snapshotStatus(answer.fetchedAt, lastWebhookAtForPr(repoName, num), Date.now(),
+    answer.tracked ? runtime.webhookCoveredSince(repoName) : null);
   if (refreshError && snapshot.newerActivityAt) snapshot.refreshError = refreshError;
   if (fresh && snapshot.newerActivityAt) {
     return json({ error: "PR snapshot predates known activity" }, 409);

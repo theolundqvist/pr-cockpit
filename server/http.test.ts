@@ -149,11 +149,11 @@ describe("trackedDetailIsStale", () => {
     expect(trackedDetailIsStale("2026-07-06T09:59:00Z", now)).toBe(false);
   });
 
-  test("with webhook coverage only a newer webhook or the ten-minute net makes it stale", () => {
+  test("with webhook coverage only a newer webhook or the thirty-minute net makes it stale", () => {
     const coveredSince = Date.parse("2026-07-06T09:00:00Z");
     expect(trackedDetailIsStale("2026-07-06T09:55:00Z", now, "2026-07-06T09:54:00Z", coveredSince)).toBe(false);
     expect(trackedDetailIsStale("2026-07-06T09:55:00Z", now, "2026-07-06T09:56:00Z", coveredSince)).toBe(true);
-    expect(trackedDetailIsStale("2026-07-06T09:49:00Z", now, null, coveredSince)).toBe(true);
+    expect(trackedDetailIsStale("2026-07-06T09:29:00Z", now, null, coveredSince)).toBe(true);
   });
 
   test("coverage that began after the fetch cannot vouch for it", () => {
@@ -1455,6 +1455,8 @@ describe("agent PR summary", () => {
       expect(await read(6, 20, [["review", 10], ["checks", 5]])).toEqual({ scopes: ["all"], newer: true });
       expect(await read(7, 20, [["all", 10], ["checks", 5]])).toEqual({ scopes: ["all"], newer: true });
       expect(await read(8, 90, [["review", 100], ["checks", 5]])).toEqual({ scopes: ["checks"], newer: true });
+      expect(await read(10, 20 * 60, [])).toEqual({ scopes: [], newer: false });
+      expect(await read(11, 31 * 60, [])).toEqual({ scopes: ["all"], newer: false });
       covered = null;
       expect(await read(9, 45, [["checks", 5]])).toEqual({ scopes: ["all"], newer: true });
     } finally {

@@ -436,7 +436,10 @@ export function createPollOnce(deps: PollDeps): () => Promise<{ checked: number;
     // when it lands, finishes beside the next refreshes and does not hold the poll.
     let refreshed = 0;
     await forEachWithConcurrency(changedHits, POLL_REFRESH_CONCURRENCY, async (hit) => {
-      await deps.refreshPr(hit.repo, hit.number, "background poll", "all", "detail");
+      const cached = deps.getPr(hit.repo, hit.number);
+      const onlyCiMoved = !isGitLab(hit.repo) && cached?.head_sha === hit.headRefOid
+        && cached.updated_at === hit.updatedAt && cached.ci_status !== hit.ciState;
+      await deps.refreshPr(hit.repo, hit.number, "background poll", onlyCiMoved ? "checks" : "all", "detail");
       refreshed++;
     });
 
