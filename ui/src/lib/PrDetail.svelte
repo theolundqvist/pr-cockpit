@@ -249,6 +249,15 @@
       .catch(() => {});
     const detailPending = pendingCommit;
     const detailRequest = fetchPrDetailSnapshot(repo, number);
+    // A replica holds this PR locally, so it paints before the source answers over the network.
+    if (!cachedDetail) fetchPrDetailSnapshot(repo, number, { prefetch: true }).then((snapshot) => {
+      if (activeFetch !== token || pr || !snapshot) return;
+      clearTimeout(loadingTimer);
+      showLoading = false;
+      if (!applyAsyncPrDetail(snapshot.detail, detailPending)) return;
+      cacheDetail(key, snapshot.detail);
+      setViewerLogin(pr.viewerLogin);
+    }).catch(() => {});
     detailLoadPromise = detailRequest;
     detailRequest.then(
       ({ detail, revalidating }) => {

@@ -230,6 +230,11 @@ test("a local server imports inbox state and proxies GitHub-backed APIs through 
       .toMatchObject({ configured: true, repo: "fixture/cockpit" });
     source.kill();
     await source.exited;
+    // An open inbox PR paints from the replica's own copy, however slow or absent the source is.
+    const held = await fetch(`http://127.0.0.1:${replicaPort}${detailPath}?prefetch=1`);
+    expect(held.status).toBe(200);
+    expect(await held.json()).toMatchObject({ number: livePr.number });
+    expect((await fetch(`http://127.0.0.1:${replicaPort}${detailPath}`)).status).toBe(503);
     expect((await fetch(`http://127.0.0.1:${replicaPort}/api/kitchen-history`)).status).toBe(503);
     const offlineInbox = await fetch(`http://127.0.0.1:${replicaPort}/api/inbox`).then((response) => response.json());
     expect(offlineInbox).toEqual(replicaInbox);
