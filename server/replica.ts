@@ -19,7 +19,9 @@ const TUNNEL_START_MS = 60_000;
 // Requests and server start stop waiting sooner; the handshake goes on without them.
 const TUNNEL_WAIT_MS = 5_000;
 // A healthy sync ends within the tunnel wait plus the inbox fetch deadline; no success for longer means the loop stalled.
-const SYNC_STALL_MS = 120_000;
+const SYNC_STALL_MS = 180_000;
+// The inbox is several megabytes, which a slow connection needs a while to receive.
+const INBOX_FETCH_MS = 90_000;
 // Rows render media from the replicated PR table, so their viewer reads the same copy.
 const PENDING_MUTATION_KINDS: Record<string, true> = {
   "pending-inline-comment": true,
@@ -274,9 +276,11 @@ function startTunnel(): Tunnel {
 }
 
 // ssh can outlive its local forward (a hung reconnect), so a failed source request replaces the tunnel it used,
-// never a newer one another request already started.
-function dropTunnel(used: Tunnel | null): void {
+// never a newer one another request already started. A timeout only means the link is slow, and reconnecting over it is
+// slower still; ssh's own keepalive ends a dead connection.
+function dropTunnel(used: Tunnel | null, error?: unknown): void {
   if (!used || tunnel !== used) return;
+  if (error instanceof Error && error.name === "TimeoutError") return;
   used.process.kill();
   tunnel = null;
 }
@@ -316,7 +320,7 @@ async function syncReplica(): Promise<void> {
       if (state.revision) headers.set("if-none-match", state.revision);
       const response = await fetch(sourceUrl("/api/replica/inbox"), {
         headers,
-        signal: AbortSignal.timeout(30_000),
+        signal: AbortSignal.timeout(INBOX_FETCH_MS),
       });
       if (response.status === 304) {
         const sourceLastPollAt = response.headers.get("x-pr-cockpit-last-poll-at") || null;
@@ -349,7 +353,7 @@ async function syncReplica(): Promise<void> {
       if (inboxChanged) invalidateInbox();
       if (snapshot.lastPollAt) publishPollCompleted(snapshot.lastPollAt);
     } catch (error) {
-      dropTunnel(used);
+      dropTunnel(used, error);
       state = { ...state, connected: false, lastError: error instanceof Error ? error.message : String(error) };
       if (syncFailures++ === 0) console.error(`replica sync failed for ${replicaSshHost()}; retrying every ${SYNC_INTERVAL_MS / 1000}s:`, error);
     }
@@ -499,7 +503,7 @@ export async function proxyReplicaRequest(request: Request, url: URL): Promise<R
     if (upstream.ok && request.method !== "GET" && request.method !== "HEAD") void syncReplica();
     return response;
   } catch (error) {
-    dropTunnel(used);
+    dropTunnel(used, error);
     state = { ...state, connected: false, lastError: error instanceof Error ? error.message : String(error) };
     return Response.json({ error: `PR Cockpit source ${replicaSshHost()} is unavailable` }, { status: 503 });
   }
