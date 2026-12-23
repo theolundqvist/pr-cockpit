@@ -152,7 +152,7 @@ async function handleHook(
     const affected = new Set(branches.flatMap((branch) => openPrNumbersForBranch(repo, branch)));
     if (event === "status") for (const n of affected) if (getPr(repo, n)?.head_sha !== body.sha) affected.delete(n);
     for (const affectedNumber of affected) {
-      recordPrWebhookActivity(repo, affectedNumber, receivedAt);
+      recordPrWebhookActivity(repo, affectedNumber, receivedAt, prDetailScopeForEvent(event));
       touchWebhookRegistrations(repo, affectedNumber, receivedAt);
       void refreshPrFromEvent(repo, affectedNumber, prDetailScopeForEvent(event), async (targetRepo, targetNumber, scope) => {
         if (await refreshAllowed(targetRepo)) await refresh(targetRepo, targetNumber, "webhook", scope);
@@ -169,7 +169,7 @@ async function handleHook(
   if (event === "pull_request" && action === "closed" && pullRequest?.number === number) {
     deleteWebhookRegistrationsForPr(repo, number);
   }
-  recordPrWebhookActivity(repo, number, receivedAt);
+  recordPrWebhookActivity(repo, number, receivedAt, prDetailScopeForEvent(event));
   touchWebhookRegistrations(repo, number, receivedAt);
 
   void refreshPrFromEvent(repo, number, prDetailScopeForEvent(event), async (targetRepo, targetNumber, scope) => {

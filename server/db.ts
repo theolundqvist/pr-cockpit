@@ -10,7 +10,7 @@ import {
   type GithubGraphqlUsageEvent,
   type GithubRestUsageEvent,
 } from "./githubUsage.ts";
-import type { PrIndexEntry } from "./review.ts";
+import type { PrDetailScope, PrIndexEntry } from "./review.ts";
 import { SCHEMA_EPOCH } from "./schemaEpoch.ts";
 import { prKey } from "./prKey.ts";
 import { readReplicaTables, REPLICA_TABLES, type InboxReplica } from "./replicaTables.ts";
@@ -254,6 +254,9 @@ CREATE TABLE IF NOT EXISTS pr_webhook_activity (
   repo TEXT NOT NULL,
   number INTEGER NOT NULL,
   received_at TEXT NOT NULL,
+  checks_at TEXT,
+  review_at TEXT,
+  all_at TEXT,
   PRIMARY KEY (repo, number)
 );
 
@@ -411,6 +414,13 @@ for (const [name, definition] of [
 ] as const) {
   if (!runJobColumns.some((column) => column.name === name)) {
     db.exec(`ALTER TABLE run_jobs ADD COLUMN ${name} ${definition}`);
+  }
+}
+
+const webhookActivityColumns = db.query("PRAGMA table_info(pr_webhook_activity)").all() as Array<{ name: string }>;
+for (const name of ["checks_at", "review_at", "all_at"]) {
+  if (!webhookActivityColumns.some((column) => column.name === name)) {
+    db.exec(`ALTER TABLE pr_webhook_activity ADD COLUMN ${name} TEXT`);
   }
 }
 
@@ -1076,12 +1086,23 @@ export function touchWebhookRegistrations(repo: string, number: number, at: stri
 }
 
 const recordPrWebhookActivityStmt = db.prepare(`
-INSERT INTO pr_webhook_activity (repo, number, received_at) VALUES ($repo, $number, $received_at)
-ON CONFLICT (repo, number) DO UPDATE SET received_at = excluded.received_at
+INSERT INTO pr_webhook_activity (repo, number, received_at, checks_at, review_at, all_at)
+VALUES ($repo, $number, $received_at, $checks_at, $review_at, $all_at)
+ON CONFLICT (repo, number) DO UPDATE SET received_at = excluded.received_at,
+  checks_at = COALESCE(excluded.checks_at, checks_at),
+  review_at = COALESCE(excluded.review_at, review_at),
+  all_at = COALESCE(excluded.all_at, all_at)
 `);
 
-export function recordPrWebhookActivity(repo: string, number: number, receivedAt: string): void {
-  recordPrWebhookActivityStmt.run({ $repo: repo, $number: number, $received_at: receivedAt });
+export function recordPrWebhookActivity(repo: string, number: number, receivedAt: string, scope: PrDetailScope = "all"): void {
+  recordPrWebhookActivityStmt.run({
+    $repo: repo,
+    $number: number,
+    $received_at: receivedAt,
+    $checks_at: scope === "checks" ? receivedAt : null,
+    $review_at: scope === "review" ? receivedAt : null,
+    $all_at: scope === "all" ? receivedAt : null,
+  });
 }
 
 const openPrNumbersForBranchStmt = db.prepare<{ number: number }, [string, string, string]>(
@@ -1108,6 +1129,21 @@ const lastWebhookAtForPrStmt = db.prepare<{ received_at: string }, [string, numb
 
 export function lastWebhookAtForPr(repo: string, number: number): string | null {
   return lastWebhookAtForPrStmt.get(repo, number)?.received_at ?? null;
+}
+
+const webhookActivityStmt = db.prepare<Record<"checks_at" | "review_at" | "all_at", string | null>, [string, number]>(
+  "SELECT checks_at, review_at, all_at FROM pr_webhook_activity WHERE repo = ? AND number = ?",
+);
+
+// The part of the PR that events after `since` changed.
+export function webhookScopeSince(repo: string, number: number, since: string): PrDetailScope {
+  const activity = webhookActivityStmt.get(repo, number);
+  const sinceMs = Date.parse(since);
+  const newer = (at: string | null | undefined) => !!at && Date.parse(at) > sinceMs;
+  const checks = newer(activity?.checks_at);
+  const review = newer(activity?.review_at);
+  if (newer(activity?.all_at) || checks === review) return "all";
+  return checks ? "checks" : "review";
 }
 
 

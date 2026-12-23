@@ -166,11 +166,11 @@ function refreshBranchPrs(repo: string, branch: string, event: string, deps: Rel
   const receivedAt = new Date().toISOString();
   const scope = prDetailScopeForEvent(event);
   for (const number of tracked) {
-    recordPrWebhookActivity(repo, number, receivedAt);
+    recordPrWebhookActivity(repo, number, receivedAt, scope);
     refreshMarkedPr(repo, number, scope, true, deps);
   }
   for (const number of viewed) {
-    recordPrWebhookActivity(repo, number, receivedAt);
+    recordPrWebhookActivity(repo, number, receivedAt, scope);
     refreshMarkedPr(repo, number, scope, false, deps);
   }
 }
@@ -190,7 +190,7 @@ async function processMarker(marker: RelayMarker, deps: RelayPollDependencies = 
       refreshBranchPrs(marker.repo, marker.ref.slice("refs/heads/".length), marker.event, deps);
     }
   } else {
-    recordPrWebhookActivity(marker.repo, marker.number, new Date().toISOString());
+    recordPrWebhookActivity(marker.repo, marker.number, new Date().toISOString(), prDetailScopeForEvent(marker.event));
     if (getPr(marker.repo, marker.number) !== null) {
       refreshMarkedPr(marker.repo, marker.number, prDetailScopeForEvent(marker.event), true, deps);
     } else {

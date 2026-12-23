@@ -1426,6 +1426,43 @@ describe("agent PR summary", () => {
     }
   });
 
+  test("an agent read refreshes only what events changed, and CI events may trail unless it listens", async () => {
+    const repo = "test/agent-scope";
+    const now = Date.parse("2026-10-25T12:00:00Z");
+    setSystemTime(now);
+    const window = { limit: 5000, used: 0, remaining: 5000, resetAt: new Date(now).toISOString() };
+    const scopes: string[] = [];
+    let covered: number | null = 0;
+    const handler = buildFetchHandler(4820, {
+      fetchGithubQuota: async () => ({ rest: window, graphql: window, search: window, fetchedAt: window.resetAt }),
+      webhookCoveredSince: () => covered,
+      refreshPr: async (_repo, _number, _source, scope) => { scopes.push(scope ?? "all"); },
+    });
+    const ago = (seconds: number) => new Date(now - seconds * 1000).toISOString();
+    const read = async (number: number, fetched: number, events: Array<["checks" | "review" | "all", number]>, query = "") => {
+      scopes.length = 0;
+      upsertPr(trackedPrRow({ repo, number, fetchedAt: ago(fetched) }));
+      for (const [scope, at] of events) recordPrWebhookActivity(repo, number, ago(at), scope);
+      const summary = await (await handler(new Request(`http://127.0.0.1:4820/api/agent/pr/${repo}/${number}?format=json${query}`))).json();
+      return { scopes: [...scopes], newer: summary.snapshot.newerActivityAt !== null };
+    };
+    try {
+      expect(await read(1, 45, [["checks", 5]])).toEqual({ scopes: [], newer: true });
+      expect(await read(2, 45, [["checks", 5]], "&listen=1")).toEqual({ scopes: ["checks"], newer: true });
+      expect(await read(3, 20, [["checks", 5]], "&listen=1")).toEqual({ scopes: [], newer: true });
+      expect(await read(4, 90, [["checks", 5]])).toEqual({ scopes: ["checks"], newer: true });
+      expect(await read(5, 20, [["review", 5]])).toEqual({ scopes: ["review"], newer: true });
+      expect(await read(6, 20, [["review", 10], ["checks", 5]])).toEqual({ scopes: ["all"], newer: true });
+      expect(await read(7, 20, [["all", 10], ["checks", 5]])).toEqual({ scopes: ["all"], newer: true });
+      expect(await read(8, 90, [["review", 100], ["checks", 5]])).toEqual({ scopes: ["checks"], newer: true });
+      covered = null;
+      expect(await read(9, 45, [["checks", 5]])).toEqual({ scopes: ["all"], newer: true });
+    } finally {
+      setSystemTime();
+      for (const table of ["prs", "pr_detail_cache", "pr_webhook_activity"]) db.query(`DELETE FROM ${table} WHERE repo = ?`).run(repo);
+    }
+  });
+
   test("rapid stale agent reads share one revalidation per minute and a newer webhook permits one more", async () => {
     const repo = "test/agent-throttle";
     const number = 1;

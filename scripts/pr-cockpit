@@ -908,6 +908,7 @@ fetch_pr_json() {
   curl --noproxy '*' -sS --fail-with-body --get \
     --data-urlencode "format=json" \
     --data-urlencode "comments=1" \
+    --data-urlencode "listen=1" \
     "$base_url"
 }
 run_api="$base_url"

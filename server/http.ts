@@ -32,6 +32,7 @@ import {
   getMergedPrAnalyticsCache,
   upsertMergedPrAnalyticsCache,
   lastWebhookAtForPr,
+  webhookScopeSince,
   listArchivedKeys,
   listBodyMedia,
   listFailedMergeKeys,
@@ -106,7 +107,7 @@ import {
   resolveReviewThread,
   fetchRepoLabels,
 } from "./providers.ts";
-import { StalePrHeadError } from "./review.ts";
+import { StalePrHeadError, type PrDetailScope } from "./review.ts";
 import {
   commitPrMerge,
   markPrPathGenerated,
@@ -711,16 +712,17 @@ function beginAgentRead(
 }
 
 function createPrDetailRevalidator(
-  refresh: (repo: string, number: number, source: GithubUsageSource) => Promise<void>,
+  refresh: (repo: string, number: number, source: GithubUsageSource, scope: PrDetailScope) => Promise<void>,
   agentAttempts: Map<string, AgentReadAttempt>,
   revalidating: Map<string, Promise<void>>,
-): (repo: string, number: number, source: GithubUsageSource) => Promise<void> {
-  return (repo, number, source) => {
-    const key = `${repo}#${number}`;
-    let revalidation = revalidating.get(key);
+): (repo: string, number: number, source: GithubUsageSource, scope?: PrDetailScope) => Promise<void> {
+  return (repo, number, source, scope = "all") => {
+    const pr = `${repo}#${number}`;
+    const key = `${pr} ${scope}`;
+    let revalidation = revalidating.get(`${pr} all`) ?? revalidating.get(key);
     if (!revalidation) {
       if (source === "agent read" && !beginAgentRead(agentAttempts, repo, number)) return Promise.resolve();
-      revalidation = refresh(repo, number, source);
+      revalidation = refresh(repo, number, source, scope);
       revalidating.set(key, revalidation);
       void revalidation.catch((err) => console.error(`background revalidate failed for ${repo}#${number}:`, err));
       void revalidation.then(
@@ -764,8 +766,8 @@ type HttpDependencies = {
 };
 
 type HttpRuntime = HttpDependencies & {
-  revalidateCachedPrDetail: (repo: string, number: number, source: GithubUsageSource) => Promise<void>;
-  revalidateTrackedPr: (repo: string, number: number, source: GithubUsageSource) => Promise<void>;
+  revalidateCachedPrDetail: (repo: string, number: number, source: GithubUsageSource, scope?: PrDetailScope) => Promise<void>;
+  revalidateTrackedPr: (repo: string, number: number, source: GithubUsageSource, scope?: PrDetailScope) => Promise<void>;
   allPrsCache: Map<string, { prs: RepositoryOpenPr[]; fetchedAt: number }>;
   allPrsRefreshes: Map<string, Promise<RepositoryOpenPr[]>>;
 };
@@ -1282,7 +1284,11 @@ function agentPrAnswer(repo: string, num: number): AgentPrAnswer | null {
   return answer;
 }
 
-async function readAgentPr(repo: string, num: number, runtime: HttpRuntime): Promise<{ answer: AgentPrAnswer; refreshError: string | null } | Response> {
+// CI reports every job transition, so an answer that only lacks those may trail GitHub this long.
+const AGENT_CHECKS_LAG_MS = 60_000;
+const LISTENER_CHECKS_LAG_MS = 30_000;
+
+async function readAgentPr(repo: string, num: number, runtime: HttpRuntime, listening: boolean): Promise<{ answer: AgentPrAnswer; refreshError: string | null } | Response> {
   const answer = agentPrAnswer(repo, num);
   if (!answer) {
     try {
@@ -1297,13 +1303,21 @@ async function readAgentPr(repo: string, num: number, runtime: HttpRuntime): Pro
   const nowMs = Date.now();
   const lastWebhookAt = lastWebhookAtForPr(repo, num);
   const { freshness, newerActivityAt } = snapshotStatus(answer.fetchedAt, lastWebhookAt);
+  const coveredSince = runtime.webhookCoveredSince(repo);
+  const fetchedAtMs = Date.parse(answer.fetchedAt);
+  // Without full webhook coverage, something other than the recorded events may have changed too.
+  const scope = newerActivityAt && coveredSince !== null && coveredSince <= fetchedAtMs
+    ? webhookScopeSince(repo, num, answer.fetchedAt) : "all";
+  if (scope === "checks" && nowMs - fetchedAtMs < (listening ? LISTENER_CHECKS_LAG_MS : AGENT_CHECKS_LAG_MS)) {
+    return { answer, refreshError: null };
+  }
   const stale = answer.tracked
-    ? trackedDetailIsStale(answer.fetchedAt, nowMs, lastWebhookAt, runtime.webhookCoveredSince(repo))
+    ? trackedDetailIsStale(answer.fetchedAt, nowMs, lastWebhookAt, coveredSince)
     : nowMs - Date.parse(answer.fetchedAt) > UNTRACKED_STALE_MS;
   if (freshness !== "outdated" && !stale && !mergeabilityNeedsRefresh(answer.fetchedAt, answer.mergeability, nowMs)) {
     return { answer, refreshError: null };
   }
-  const revalidation = (answer.tracked ? runtime.revalidateTrackedPr : runtime.revalidateCachedPrDetail)(repo, num, "agent read");
+  const revalidation = (answer.tracked ? runtime.revalidateTrackedPr : runtime.revalidateCachedPrDetail)(repo, num, "agent read", scope);
   // Age alone can refresh in the background; known newer activity must be joined.
   if (!newerActivityAt) return { answer, refreshError: null };
   // The revalidator reports failures; retain an explicitly outdated cache on quota/outage.
@@ -1879,7 +1893,8 @@ async function handleAgentPr(
   } catch (err) {
     console.error("GitHub quota fetch failed:", err);
   }
-  const read = await readAgentPr(repoName, num, runtime);
+  const listening = url.searchParams.get("fresh") === "1" || url.searchParams.get("listen") === "1";
+  const read = await readAgentPr(repoName, num, runtime, listening);
   if (read instanceof Response) return read;
   const { answer, refreshError } = read;
   const fresh = url.searchParams.get("fresh") === "1";
@@ -4448,13 +4463,13 @@ export function buildFetchHandler(port: number, dependencyOverrides: Partial<Htt
     },
     allPrsCache: new Map(),
     allPrsRefreshes: new Map(),
-    revalidateCachedPrDetail: createPrDetailRevalidator((repo, number, source) =>
-      refreshCachedPrDetail(repo, number, source, "all", {
+    revalidateCachedPrDetail: createPrDetailRevalidator((repo, number, source, scope) =>
+      refreshCachedPrDetail(repo, number, source, scope, {
         fetchPrDetail: dependencies.fetchPrDetail,
         cacheGithubActionsForCommit: dependencies.cacheGithubActionsForCommit,
       }), agentAttempts, revalidating),
-    revalidateTrackedPr: createPrDetailRevalidator(async (repo, number, source) => {
-      await dependencies.refreshPr(repo, number, source);
+    revalidateTrackedPr: createPrDetailRevalidator(async (repo, number, source, scope) => {
+      await dependencies.refreshPr(repo, number, source, scope);
     }, agentAttempts, revalidating),
   };
   const webhookRoute = buildWebhookRoutes();
