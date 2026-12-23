@@ -5,6 +5,8 @@ import type { GithubQuota } from "./github.ts";
 import { chmodSync, existsSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import type { ReplicaSnapshot } from "./replica.ts";
+import { applyReplicaDelta, type InboxReplica } from "./replicaTables.ts";
 
 function reservePort(): number {
   const server = Bun.serve({ port: 0, fetch: () => new Response() });
@@ -251,6 +253,52 @@ test("a local server imports inbox state and proxies GitHub-backed APIs through 
     rmSync(root, { recursive: true, force: true });
   }
 }, 25_000);
+
+test("a source sends only changed rows to a replica that holds an earlier snapshot", async () => {
+  const root = mkdtempSync(join(tmpdir(), "pr-cockpit-replica-delta-"));
+  const port = reservePort();
+  const source = Bun.spawn([Bun.which("bun") ?? "bun", "server/main.ts"], {
+    cwd: join(import.meta.dir, ".."),
+    env: { ...Bun.env, COCKPIT_PORT: String(port), COCKPIT_DATA_DIR: root, COCKPIT_MOCK: "1", COCKPIT_REPLICA_SSH_HOST: "" },
+    stdout: "pipe",
+    stderr: "pipe",
+  });
+  const sync = async (headers: Record<string, string> = {}) =>
+    await (await fetch(`http://127.0.0.1:${port}/api/replica/inbox`, { headers })).json() as ReplicaSnapshot;
+  const delta = { "x-pr-cockpit-replica-delta": "1" };
+  const sorted = (tables: InboxReplica) =>
+    Object.fromEntries(Object.entries(tables).map(([table, rows]) => [table, rows.map((row) => JSON.stringify(row)).sort()]));
+
+  try {
+    await waitForServer(port, source);
+    const held = await sync();
+    expect(held.delta).toBeUndefined();
+    const [edited, gone] = held.tables.prs as Array<{ repo: string; number: number }>;
+    const writer = new Database(join(root, "cockpit.db"));
+    try {
+      writer.query("UPDATE prs SET title = 'Edited' WHERE repo = ? AND number = ?").run(edited!.repo, edited!.number);
+      writer.query("DELETE FROM prs WHERE repo = ? AND number = ?").run(gone!.repo, gone!.number);
+      writer.query("INSERT INTO archived_prs (repo, number, archived_at) VALUES (?, ?, '2026-01-01')").run(gone!.repo, gone!.number);
+    } finally {
+      writer.close();
+    }
+    const next = await sync({ ...delta, "if-none-match": held.revision });
+    expect(next.delta?.base).toBe(held.revision);
+    expect(next.tables.prs).toMatchObject([{ number: edited!.number, title: "Edited" }]);
+    expect(next.tables.pr_index).toEqual([]);
+    const full = await sync();
+    expect(full.revision).toBe(next.revision);
+    expect(sorted(applyReplicaDelta(held.tables, next.delta!, next.tables))).toEqual(sorted(full.tables));
+
+    // A restarted source no longer knows what the replica holds, and an older replica cannot apply a delta.
+    expect((await sync({ ...delta, "if-none-match": '"unknown"' })).delta).toBeUndefined();
+    expect((await sync({ "if-none-match": held.revision })).delta).toBeUndefined();
+  } finally {
+    source.kill();
+    await source.exited;
+    rmSync(root, { recursive: true, force: true });
+  }
+}, 20_000);
 
 test("a replica mirrors the source's failed merges without touching its local mutation queue", async () => {
   const root = mkdtempSync(join(tmpdir(), "pr-cockpit-replica-merges-"));

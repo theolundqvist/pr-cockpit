@@ -8,7 +8,7 @@ import { observePrNotifications } from "./notifications.ts";
 import { setLastPollAt, lastPollAt } from "./poller.ts";
 import { invalidateInbox, invalidatePr, publishPollCompleted } from "./rendererInvalidation.ts";
 import type { ReplicaSnapshotRequest, ReplicaSnapshotResponse } from "./replicaSnapshotWorker.ts";
-import type { InboxReplica } from "./replicaTables.ts";
+import { applyReplicaDelta, type InboxReplica, type ReplicaDelta } from "./replicaTables.ts";
 import { configuredReplicaSshHost, pendingReviewsEnabled, readSettings, safeMergeApprovalEnabled, writeSettings } from "./settings.ts";
 
 const SOURCE_PORT = Number(Bun.env.COCKPIT_PROXY_PORT ?? 4820);
@@ -22,6 +22,8 @@ const TUNNEL_WAIT_MS = 5_000;
 const SYNC_STALL_MS = 180_000;
 // The inbox is several megabytes, which a slow connection needs a while to receive.
 const INBOX_FETCH_MS = 90_000;
+// Sent by replicas that can apply only the changed rows; others get the whole inbox.
+const DELTA_HEADER = "x-pr-cockpit-replica-delta";
 // Rows render media from the replicated PR table, so their viewer reads the same copy.
 const PENDING_MUTATION_KINDS: Record<string, true> = {
   "pending-inline-comment": true,
@@ -55,6 +57,7 @@ export type ReplicaSnapshot = {
   failedMergeKeys: string[];
   safeMergeApprovalEnabled: boolean;
   tables: InboxReplica;
+  delta?: ReplicaDelta;
 };
 
 type ReplicaState = {
@@ -127,6 +130,7 @@ function parseReplicaSnapshot(value: unknown): ReplicaSnapshot {
       repo_users: tables.repo_users,
       fixer_agents: tables.fixer_agents,
     },
+    delta: "delta" in value ? value.delta as ReplicaDelta : undefined,
   };
 }
 
@@ -138,6 +142,8 @@ let tunnelFailure: Error | null = null;
 let syncFailures = 0;
 let syncTimer: Timer | null = null;
 let syncInFlight: Promise<void> | null = null;
+// The source's rows at state.revision, which the next delta builds on.
+let heldTables: InboxReplica | null = null;
 let sourceEvents: WebSocket | null = null;
 
 export function replicaSshHost(): string {
@@ -317,7 +323,10 @@ async function syncReplica(): Promise<void> {
       used = await ensureTunnel(true);
       ensureSourceEvents();
       const headers = new Headers();
-      if (state.revision) headers.set("if-none-match", state.revision);
+      if (state.revision) {
+        headers.set("if-none-match", state.revision);
+        headers.set(DELTA_HEADER, "1");
+      }
       const response = await fetch(sourceUrl("/api/replica/inbox"), {
         headers,
         signal: AbortSignal.timeout(INBOX_FETCH_MS),
@@ -332,6 +341,7 @@ async function syncReplica(): Promise<void> {
       }
       if (!response.ok) throw new Error(`replica source returned ${response.status}: ${await response.text()}`);
       const snapshot = parseReplicaSnapshot(await response.json());
+      if (snapshot.delta) snapshot.tables = applyReplicaDelta(heldTables!, snapshot.delta, snapshot.tables);
       // The source owns merge consent; its flag lands before its rows so a local clear never erases them.
       const mergeConsentChanged = safeMergeApprovalEnabled() !== snapshot.safeMergeApprovalEnabled;
       if (mergeConsentChanged) writeSettings({ safe_merge_approval_enabled: snapshot.safeMergeApprovalEnabled });
@@ -349,6 +359,7 @@ async function syncReplica(): Promise<void> {
         viewerLogin: snapshot.viewerLogin,
         revision: snapshot.revision,
       };
+      heldTables = snapshot.tables;
       logSyncRecovery();
       if (inboxChanged) invalidateInbox();
       if (snapshot.lastPollAt) publishPollCompleted(snapshot.lastPollAt);
@@ -449,6 +460,7 @@ export async function replicaSnapshotResponse(request: Request): Promise<Respons
   const { revision, body } = await buildReplicaSnapshot({
     databasePath: db.filename,
     knownRevision: request.headers.get("if-none-match"),
+    acceptsDelta: request.headers.has(DELTA_HEADER),
     lastPollAt: polledAt,
     failedMergeKeys: [...listFailedMergeKeys()],
     safeMergeApprovalEnabled: safeMergeApprovalEnabled(),
