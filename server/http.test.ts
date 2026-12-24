@@ -1465,6 +1465,43 @@ describe("agent PR summary", () => {
     }
   });
 
+  test("a merged PR outside the inbox is not reread by age, unless its checks still run or coverage is gone", async () => {
+    const repo = "test/agent-merged";
+    const now = Date.parse("2026-10-25T12:00:00Z");
+    setSystemTime(now);
+    const window = { limit: 5000, used: 0, remaining: 5000, resetAt: new Date(now).toISOString() };
+    let covered: number | null = 0;
+    let fetches = 0;
+    const read = async (number: number, state: string, status: string) => {
+      const row = trackedPrRow({ repo, number, fetchedAt: new Date(now - 10 * 60_000).toISOString() });
+      const detail = JSON.parse(row.detail_json);
+      detail.state = state;
+      detail.lastCommit = { nodes: [{ commit: { statusCheckRollup: { state: "SUCCESS", contexts: { nodes: [
+        { __typename: "CheckRun", name: "build", status, conclusion: status === "COMPLETED" ? "SUCCESS" : null },
+      ] } } } }] };
+      upsertCachedPrDetail({ repo, number, head_sha: row.head_sha, detail_json: JSON.stringify(detail), fetched_at: row.fetched_at });
+      fetches = 0;
+      const handler = buildFetchHandler(4820, {
+        fetchGithubQuota: async () => ({ rest: window, graphql: window, search: window, fetchedAt: window.resetAt }),
+        webhookCoveredSince: () => covered,
+        fetchPrDetail: async () => { fetches++; return detail; },
+        cacheGithubActionsForCommit: async () => {},
+      });
+      const summary = await (await handler(new Request(`http://127.0.0.1:4820/api/agent/pr/${repo}/${number}?format=json`))).json() as { snapshot: { freshness: string } };
+      return [fetches, summary.snapshot.freshness];
+    };
+    try {
+      expect(await read(1, "MERGED", "COMPLETED")).toEqual([0, "recent"]);
+      expect(await read(2, "MERGED", "IN_PROGRESS")).toEqual([1, "outdated"]);
+      expect(await read(3, "OPEN", "COMPLETED")).toEqual([1, "outdated"]);
+      covered = null;
+      expect(await read(4, "MERGED", "COMPLETED")).toEqual([1, "outdated"]);
+    } finally {
+      setSystemTime();
+      db.query("DELETE FROM pr_detail_cache WHERE repo = ?").run(repo);
+    }
+  });
+
   test("rapid stale agent reads share one revalidation per minute and a newer webhook permits one more", async () => {
     const repo = "test/agent-throttle";
     const number = 1;

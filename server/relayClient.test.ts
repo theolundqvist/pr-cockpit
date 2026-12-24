@@ -1093,10 +1093,12 @@ test("anchor relays get proofs and never the token; refused proofs re-resolve at
 test("a rotate frame reconnects from the cursor and re-resolves only the rotated repository", async () => {
   const result = await runRelayScript("pr-cockpit-relay-rotate-", `
     ${ANCHOR_FAKES}
-    const { createRelayConnection } = await import(${JSON.stringify(relayClientUrl)});
+    const { createRelayConnection, webhookCoveredSince } = await import(${JSON.stringify(relayClientUrl)});
     const { RelayAnchors } = await import(${JSON.stringify(relayAnchorsUrl)});
     const { db, setSetting } = await import(${JSON.stringify(dbUrl)});
     setSetting("relay_cursor", "3");
+    let polls = 0;
+    const coveredSince = [];
     const socketUrls = [];
     const sockets = [];
     const scripts = [
@@ -1104,14 +1106,19 @@ test("a rotate frame reconnects from the cursor and re-resolves only the rotated
         { type: "marker", marker: { seq: 4, ts: 1, repo: "acme/tools", number: 5, event: "check_run" } },
         { type: "rotate", repo: "Acme/App" },
       ],
-      [],
+      [
+        { type: "ready", latest: 5 },
+        { type: "marker", marker: { seq: 5, ts: 1, repo: "acme/tools", number: 5, event: "check_run" } },
+        { type: "marker", marker: { seq: 6, ts: 1, repo: "acme/tools", number: 5, event: "check_run" } },
+      ],
     ];
     const connection = createRelayConnection({
       fetcher,
       anchors: new RelayAnchors({ fetcher, github, now: () => clock }),
       token: async () => { throw new Error("token requested"); },
       viewer: () => null,
-      viewedRecently: () => false,
+      fullPoll: async () => { polls++; },
+      viewedRecently: () => { coveredSince.push(webhookCoveredSince("acme/app")); return false; },
       repos: async () => ["acme/app", "acme/tools"],
       now: () => clock,
       socket: (url) => {
@@ -1130,6 +1137,9 @@ test("a rotate frame reconnects from the cursor and re-resolves only the rotated
     await connection.tick("https://relay.test");
     console.log(JSON.stringify({
       firstGithub,
+      polls,
+      coveredSince,
+      afterwards: webhookCoveredSince("acme/app"),
       secondGithub: githubCalls,
       rotatedClosed: sockets[0].closed,
       socketUrls,
@@ -1139,6 +1149,10 @@ test("a rotate frame reconnects from the cursor and re-resolves only the rotated
   `);
   expect(result.firstGithub).toHaveLength(4);
   expect(result.rotatedClosed).toBe(true);
+  expect(result.polls).toBe(1);
+  // The replay up to the relay's position leaves no gap, so snapshots from before the push stay covered.
+  expect(result.coveredSince).toEqual([0, 1_000, 0]);
+  expect(result.afterwards).toBeNull();
   expect(result.socketUrls).toEqual([
     "wss://relay.test/stream?ticket=ticket-3&since=3",
     "wss://relay.test/stream?ticket=ticket-5&since=4",
@@ -1168,6 +1182,7 @@ test("after a rotate the previous proof is still presented until activity shows 
       anchors: new RelayAnchors({ fetcher, github, now: () => clock }),
       token: async () => { throw new Error("token requested"); },
       viewer: () => null,
+      fullPoll: async () => {},
       repos: async () => ["acme/app", "acme/tools"],
       now: () => clock,
       // The first stream stays open until its rotate frame; later ones end as expired tickets.

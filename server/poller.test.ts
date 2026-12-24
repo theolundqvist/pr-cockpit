@@ -3,7 +3,7 @@ import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { backgroundQuotaAvailable, createPollOnce, nextPollDelayMs, type PollDeps } from "./poller.ts";
-import type { PrDetailScope, SearchHit } from "./review.ts";
+import type { PrDetailScope, PrLiveState, SearchHit } from "./review.ts";
 import { GithubRequestError } from "./github.ts";
 import type { GithubUsageSource } from "./githubUsage.ts";
 import type { PrRow, WebhookRegistrationRow } from "./db.ts";
@@ -358,6 +358,100 @@ describe("poll-loop registration lifecycle", () => {
     await createPollOnce(deps)();
     expect(registeredKeys()).toEqual(["ext/repo#5"]);
     expect(refreshPr.mock.calls).toContainEqual(["ext/repo", 5, "background poll", "all", "detail"]);
+  });
+
+  describe("comparison with GitHub", () => {
+    const contexts = (...states: string[]) => states.map((state) => ({ __typename: "CheckRun", status: state === "QUEUED" ? state : "COMPLETED", conclusion: state === "QUEUED" ? null : state }));
+    const stored = (checks: unknown[], fetched_at = "2026-07-25T00:05:00.000Z"): PrRow => ({
+      detail_json: JSON.stringify({ lastCommit: { nodes: [{ commit: { statusCheckRollup: { contexts: { nodes: checks } } } }] } }),
+      head_sha: "abc", updated_at: "2026-07-25T00:00:00Z", ci_status: "PENDING", state: "OPEN", is_draft: 0, fetched_at,
+      mergeable: "MERGEABLE", merge_state_status: "BLOCKED", review_decision: null, unresolved_count: 0,
+    } as unknown as PrRow);
+    const live: PrLiveState = {
+      state: "OPEN", isDraft: false, updatedAt: "2026-07-25T00:00:00Z", headRefOid: "abc", ciState: "PENDING",
+      mergeable: "MERGEABLE", mergeStateStatus: "BLOCKED", reviewDecision: null, unresolvedCount: null,
+      checkCounts: JSON.stringify([["QUEUED", 1], ["SUCCESS", 1]]),
+    };
+    const comparing = (state: () => PrLiveState | undefined, row: () => PrRow = () => stored(contexts("QUEUED", "SUCCESS"))): PollDeps => ({
+      ...deps,
+      getPr: row,
+      lookupPr: async () => { throw new Error("the comparison already answered"); },
+      fetchPrStates: async (_repo, numbers) => new Map(numbers.flatMap((number) => state() ? [[number, state()!] as const] : [])),
+    });
+
+    test("an unchanged registered PR outside the search is not reread", async () => {
+      registrations = [registration("ext/repo", 5)];
+      await createPollOnce(comparing(() => live))();
+      expect(registeredKeys()).toEqual(["ext/repo#5"]);
+      expect(refreshPr).not.toHaveBeenCalled();
+    });
+
+    test("rereads only the part of a PR that differs, searched or registered", async () => {
+      const cases: Array<[Partial<PrLiveState>, PrDetailScope]> = [
+        [{ checkCounts: JSON.stringify([["SUCCESS", 2]]) }, "checks"],
+        [{ mergeable: "CONFLICTING", mergeStateStatus: "DIRTY" }, "checks"],
+        [{ reviewDecision: "APPROVED" }, "review"],
+        [{ unresolvedCount: 2 }, "review"],
+        [{ headRefOid: "def" }, "all"],
+        [{ updatedAt: "2026-07-25T00:01:00Z" }, "all"],
+      ];
+      searchHits = [{ ...hit("acme/tracked", 5), ciState: "PENDING" }];
+      registrations = [registration("ext/repo", 6)];
+      for (const [change, scope] of cases) {
+        refreshPr.mockClear();
+        await createPollOnce(comparing(() => ({ ...live, ...change })))();
+        expect(refreshPr.mock.calls.map((call) => [call[1], call[3]])).toEqual([[5, scope], [6, scope]]);
+      }
+    });
+
+    test("a state whose refresh left the counts apart is not reread until either side moves", async () => {
+      searchHits = [{ ...hit("acme/tracked", 5), ciState: "PENDING" }];
+      let state = { ...live, checkCounts: JSON.stringify([["SUCCESS", 9]]) };
+      let fetchedAt = "2026-07-25T00:05:00.000Z";
+      const poll = createPollOnce(comparing(() => state, () => stored(contexts("SUCCESS"), fetchedAt)));
+      await poll();
+      await poll();
+      expect(refreshPr).toHaveBeenCalledTimes(1);
+      fetchedAt = "2026-07-25T00:06:00.000Z";
+      await poll();
+      expect(refreshPr).toHaveBeenCalledTimes(2);
+      state = { ...live, checkCounts: JSON.stringify([["SUCCESS", 10]]) };
+      await poll();
+      expect(refreshPr).toHaveBeenCalledTimes(3);
+    });
+
+    test("a refresh that stored an outdated answer is repeated until the stored PR matches", async () => {
+      searchHits = [{ ...hit("acme/tracked", 5), ciState: "PENDING" }];
+      let row = stored(contexts("QUEUED", "SUCCESS"));
+      const poll = createPollOnce(comparing(() => ({ ...live, ciState: "FAILURE" }), () => row));
+      await poll();
+      await poll();
+      expect(refreshPr).toHaveBeenCalledTimes(2);
+      row = { ...row, ci_status: "FAILURE" };
+      await poll();
+      expect(refreshPr).toHaveBeenCalledTimes(2);
+    });
+
+    test("after a base push asks for the recomputed merge state together, and rereads only PRs it changed", async () => {
+      searchHits = [5, 6].map((number) => ({ ...hit("acme/tracked", number), ciState: "PENDING" }));
+      const asked: number[][] = [];
+      const settled = Promise.withResolvers<void>();
+      refreshPr.mockImplementationOnce(async () => settled.resolve());
+      await createPollOnce({
+        ...comparing(() => live),
+        mergeStateRetryMs: [1, 1],
+        fetchPrStates: async (_repo, numbers) => {
+          asked.push(numbers);
+          if (asked.length === 1) return new Map(numbers.map((number) => [number, { ...live, mergeable: "UNKNOWN", mergeStateStatus: "UNKNOWN" }]));
+          return new Map(numbers.map((number) => [number, number === 6 ? { ...live, mergeable: "CONFLICTING", mergeStateStatus: "DIRTY" } : live]));
+        },
+      })();
+      expect(refreshPr).not.toHaveBeenCalled();
+      await settled.promise;
+      await Bun.sleep(10);
+      expect(asked).toEqual([[5, 6], [5, 6]]);
+      expect(refreshPr.mock.calls.map((call) => [call[1], call[3]])).toEqual([[6, "checks"]]);
+    });
   });
 
   test("registration absent from hits and MERGED is dropped", async () => {

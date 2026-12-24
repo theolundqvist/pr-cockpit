@@ -89,25 +89,44 @@ let lastError: string | null = null;
 // reachable until it fails. A repository counts once the relay proves it delivers for it: the
 // stream session names it, or a legacy poll returned one of its markers.
 let relayCoveredSince: number | null = null;
-let relayCoveredRepos = new Set<string>();
+let relayCovered = new Map<string, number>();
+// Coverage a dropped stream had. A rotated anchor, an expired ticket or a network drop reopens the
+// stream; coverage returns once the replay reaches what the relay held when the new one opened.
+let suspendedCoverage = new Map<string, number>();
+let replayUntil: number | null = null;
 
 export function relayStatus(): { lastOkAt: number | null; lastEventAt: number | null; lastError: string | null } {
   return { lastOkAt, lastEventAt, lastError };
 }
 
 function relayLive(at: number, repos?: Iterable<string>): void {
-  if (relayCoveredSince === null) relayCoveredSince = at;
-  if (repos) relayCoveredRepos = new Set(repos);
+  relayCoveredSince ??= at;
+  if (repos) relayCovered = new Map(Array.from(repos, (repo) => [repo, at]));
 }
 
 function relayLost(): void {
   relayCoveredSince = null;
-  relayCoveredRepos = new Set();
+  relayCovered = new Map();
+  suspendedCoverage = new Map();
+  replayUntil = null;
+}
+
+function relaySuspended(): void {
+  const suspended = new Map([...relayCovered, ...suspendedCoverage]);
+  relayLost();
+  suspendedCoverage = suspended;
+}
+
+function resumeCoverage(cursor: number | null): void {
+  if (replayUntil === null || cursor === null || cursor < replayUntil) return;
+  for (const [repo, since] of suspendedCoverage) if (relayCovered.has(repo)) relayCovered.set(repo, since);
+  suspendedCoverage = new Map();
+  replayUntil = null;
 }
 
 // Earliest moment since which every webhook for the repository has reached pr_webhook_activity.
 export function webhookCoveredSince(repo: string): number | null {
-  const relay = relayCoveredRepos.has(repo) ? relayCoveredSince : null;
+  const relay = relayCovered.get(repo) ?? null;
   const forwarder = forwarderCoveredSince(repo);
   if (relay === null || forwarder === null) return relay ?? forwarder;
   return Math.min(relay, forwarder);
@@ -177,7 +196,7 @@ function refreshBranchPrs(repo: string, branch: string, event: string, deps: Rel
 
 async function processMarker(marker: RelayMarker, deps: RelayPollDependencies = {}): Promise<void> {
   const ingest = deps.ingest ?? ingestActionsState;
-  relayCoveredRepos.add(marker.repo);
+  if (relayCoveredSince !== null && !relayCovered.has(marker.repo)) relayCovered.set(marker.repo, relayCoveredSince);
   if (marker.run || marker.job) {
     // Log downloads for a watched PR would otherwise hold every later marker, including the
     // check and review events that refresh what the user is looking at.
@@ -344,18 +363,26 @@ export async function streamRelayOnce(
         const frame = JSON.parse(await frameText(event.data)) as RelayFrame;
         if (frame.type === "ready") {
           if (persistedCursor() === null) saveCursor(frame.latest);
+          replayUntil = frame.latest;
+          resumeCoverage(persistedCursor());
           return;
         }
         if (frame.type === "reset") {
           await fullPoll();
           saveCursor(frame.latest);
           // Markers past the relay's backlog are gone, so details fetched before now saw no event.
-          if (relayCoveredSince !== null) relayCoveredSince = Date.now();
+          suspendedCoverage = new Map();
+          if (relayCoveredSince !== null) {
+            relayCoveredSince = Date.now();
+            for (const repo of relayCovered.keys()) relayCovered.set(repo, relayCoveredSince);
+          }
           return;
         }
         if (frame.type === "rotate") {
           if (!deps.onRotate) return;
           deps.onRotate(frame.repo);
+          // The push behind a rotation can change the merge state of every PR based on that branch.
+          void fullPoll().catch((error) => console.error("poll after a base push failed:", error));
           // A fresh session re-proves the repository; the persisted cursor replays what follows.
           settle();
           socket.close();
@@ -363,6 +390,7 @@ export async function streamRelayOnce(
         }
         if (frame.type !== "marker") throw new Error("relay sent an unsupported frame");
         await processMarker(frame.marker, deps);
+        resumeCoverage(frame.marker.seq);
         lastEventAt = Date.now();
       }).catch((error) => {
         socket.close();
@@ -421,7 +449,7 @@ class RelayConnection {
   reconnect(): void {
     if (this.streaming) {
       this.dropStream();
-      relayLost();
+      relaySuspended();
     }
     backoffUntil = 0;
   }
@@ -441,7 +469,7 @@ class RelayConnection {
       const signature = [...new Set(sessionRepos)].sort().join("\n");
       if (signature === this.repoSignature) return;
       this.dropStream();
-      relayLost();
+      relaySuspended();
     } else if (this.running) {
       return;
     }
@@ -513,7 +541,7 @@ class RelayConnection {
     } finally {
       if (generation === this.generation) {
         this.running = false;
-        if (this.streaming) relayLost();
+        if (this.streaming) relaySuspended();
       }
     }
   }

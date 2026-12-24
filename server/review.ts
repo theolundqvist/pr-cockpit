@@ -29,6 +29,20 @@ export interface SearchHit {
   ciState: string;
 }
 
+// An open PR's current state on GitHub, compared with its stored detail to decide what to reread.
+export interface PrLiveState {
+  state: PrState;
+  isDraft: boolean;
+  updatedAt: string;
+  headRefOid: string;
+  mergeable: string;
+  mergeStateStatus: string;
+  reviewDecision: string | null;
+  ciState: string;
+  checkCounts: string;
+  unresolvedCount: number | null;
+}
+
 export type KnownSearchHit = (repo: string, number: number, updatedAt: string) => Pick<SearchHit, "headRefOid" | "ciState"> | null;
 
 export interface RepositoryOpenPr {

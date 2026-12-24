@@ -120,6 +120,7 @@ async function scenario<T>(code: string): Promise<T> {
           }).reverse() } }, "graphql");
         }
         if (query.includes("commitList:")) return ok({ data: { repository: { pullRequest: {
+          ...(query.includes("headRefName") ? base : {}),
           mergeable: base.mergeable, mergeStateStatus: base.mergeStateStatus,
           lastCommit: { nodes: [{ commit: { statusCheckRollup: null } }] }, commitList: { nodes: [{ commit }] },
         } } } }, "graphql");
@@ -255,6 +256,41 @@ test("App reaction identity remains exact beyond the first hundred reactions", a
   expectReviewParity(result.detail);
   expect(result.calls.some((call) => call.variables.after === "reactions-100" && call.token === "app-token")).toBe(true);
   expect(result.calls.filter((call) => call.token === "personal-token").map((call) => call.path)).toEqual(["/user"]);
+});
+
+test("a repeated App detail costs one request for checks and metadata, one for the review, and none for known reactions", async () => {
+  const result = await scenario<{ repeated: string[]; names: string[]; reactions: unknown[]; keys: string[] }>(`
+    const names = Array.from({ length: 250 }, (_, index) => "check-" + index);
+    const connection = (start) => ({
+      pageInfo: { hasNextPage: start + 100 < names.length, endCursor: btoa(String(Math.min(start + 100, names.length))) },
+      nodes: names.slice(start, start + 100).map((context) => ({ __typename: "StatusContext", context, state: "SUCCESS" })),
+    });
+    const plain = globalThis.fetch;
+    globalThis.fetch = async (input, options) => {
+      const { query, variables } = options?.body ? JSON.parse(options.body) : {};
+      if (!query?.includes("statusCheckRollup")) return plain(input, options);
+      if (variables.after) return ok({ data: { repository: { pullRequest: {
+        lastCommit: { nodes: [{ commit: { statusCheckRollup: { contexts: connection(Number(atob(variables.after))) } } }] },
+      } } } }, "graphql");
+      const response = await plain(input, options);
+      const pages = [...query.matchAll(/(\\w+): contexts\\(first: 100, after: "([^"]+)"/g)].map(([, alias, after]) => [alias, connection(Number(atob(after)))]);
+      const body = await response.json();
+      body.data.repository.pullRequest.lastCommit = { nodes: [{ commit: { statusCheckRollup: { state: "SUCCESS", contexts: connection(0), ...Object.fromEntries(pages) } } }] };
+      return Response.json(body, { headers: response.headers });
+    };
+    const initial = await fetchDetail();
+    calls.length = 0;
+    const detail = await github.fetchPrDetail("acme/repo", 7, "relay", initial);
+    console.log(JSON.stringify({
+      repeated: calls.filter((call) => call.query && !call.query.includes("reviewThreads(first: 100, after:") && !call.query.includes("node(id: $threadId)"))
+        .map((call) => call.query.includes("commitList:") ? "checks" : call.query.includes("nodes(ids: $ids)") ? "reactors" : "review"),
+      names: detail.lastCommit.nodes[0].commit.statusCheckRollup.contexts.nodes.map((node) => node.context),
+      reactions: [initial.reactions, detail.reactions], keys: Object.keys(detail.lastCommit.nodes[0].commit.statusCheckRollup) }));
+  `);
+  expect(result.repeated.toSorted()).toEqual(["checks", "review"]);
+  expect(result.names).toEqual(Array.from({ length: 250 }, (_, index) => `check-${index}`));
+  expect(result.keys).toEqual(["state", "contexts"]);
+  expect(result.reactions[1]).toEqual(result.reactions[0]);
 });
 
 test("scoped review refresh retains full parity and pagination without fetching metadata or checks", async () => {

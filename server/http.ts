@@ -154,7 +154,8 @@ import { claudeBinPath, codexBinPath, ompBinPath } from "./harness.ts";
 import { CommitMessageError, generateCommitMessage } from "./commitMessage.ts";
 import { askView, parseAskRequest, type AskView } from "./askView.ts";
 import { QuickGenerateError, parseQuickGenerateRequest, quickGenerate, quickGenerateConfig, quickGenerateModels } from "./quickGenerate.ts";
-import { relayStatus, webhookCoveredSince } from "./relayClient.ts";
+import { relayStatus } from "./relayClient.ts";
+import { readerCoverageSince } from "./webhookCoverage.ts";
 import { relayCoverage } from "./relayCoverage.ts";
 import { refreshCachedPrDetail } from "./cachedPrDetail.ts";
 import { notePrViewed } from "./recentPrViews.ts";
@@ -762,7 +763,7 @@ type HttpDependencies = {
   actionJobLog: typeof actionJobLog;
   rerunFailedJobs: typeof rerunFailedJobs;
   pollOnce: typeof pollOnce;
-  webhookCoveredSince: typeof webhookCoveredSince;
+  webhookCoveredSince: typeof readerCoverageSince;
 };
 
 type HttpRuntime = HttpDependencies & {
@@ -800,7 +801,7 @@ const defaultHttpDependencies: HttpDependencies = {
   actionJobLog,
   rerunFailedJobs,
   pollOnce,
-  webhookCoveredSince,
+  webhookCoveredSince: readerCoverageSince,
 };
 async function handleGithubQuota(runtime: HttpRuntime): Promise<Response> {
   const repos = settingsRepos();
@@ -1255,6 +1256,8 @@ type AgentPrAnswer = {
   revision: string;
   fetchedAt: string;
   tracked: boolean;
+  // Webhooks report every later change: the poll compares it with GitHub, or it is closed and its checks ended.
+  eventsSuffice: boolean;
   mergeability: MergeabilityFields;
   state: PrAgentState;
   stateJson: Buffer;
@@ -1280,6 +1283,8 @@ function agentPrAnswer(repo: string, num: number): AgentPrAnswer | null {
     revision: prAnswerRevision(repo, num, checksHead),
     fetchedAt: snapshot.row.fetched_at,
     tracked: snapshot.tracked,
+    eventsSuffice: snapshot.tracked || (detail.state !== "OPEN"
+      && !detail.lastCommit.nodes[0]?.commit.statusCheckRollup?.contexts.nodes.some((check) => checkState(check) === "running")),
     mergeability: "head_ref" in snapshot.row ? trackedMergeabilityDetail(snapshot.row)
       : { state: detail.state, isDraft: detail.isDraft, mergeable: detail.mergeable, mergeStateStatus: detail.mergeStateStatus },
     state,
@@ -1309,7 +1314,7 @@ async function readAgentPr(repo: string, num: number, runtime: HttpRuntime, list
   const nowMs = Date.now();
   const lastWebhookAt = lastWebhookAtForPr(repo, num);
   const coveredSince = runtime.webhookCoveredSince(repo);
-  const { freshness, newerActivityAt } = snapshotStatus(answer.fetchedAt, lastWebhookAt, nowMs, answer.tracked ? coveredSince : null);
+  const { freshness, newerActivityAt } = snapshotStatus(answer.fetchedAt, lastWebhookAt, nowMs, answer.eventsSuffice ? coveredSince : null);
   const fetchedAtMs = Date.parse(answer.fetchedAt);
   // Without full webhook coverage, something other than the recorded events may have changed too.
   const scope = newerActivityAt && coveredSince !== null && coveredSince <= fetchedAtMs
@@ -1317,7 +1322,7 @@ async function readAgentPr(repo: string, num: number, runtime: HttpRuntime, list
   if (scope === "checks" && nowMs - fetchedAtMs < (listening ? LISTENER_CHECKS_LAG_MS : AGENT_CHECKS_LAG_MS)) {
     return { answer, refreshError: null };
   }
-  const stale = answer.tracked
+  const stale = answer.tracked || (answer.eventsSuffice && coveredSince !== null && coveredSince <= fetchedAtMs)
     ? trackedDetailIsStale(answer.fetchedAt, nowMs, lastWebhookAt, coveredSince)
     : nowMs - Date.parse(answer.fetchedAt) > UNTRACKED_STALE_MS;
   if (freshness !== "outdated" && !stale && !mergeabilityNeedsRefresh(answer.fetchedAt, answer.mergeability, nowMs)) {
@@ -1920,7 +1925,7 @@ async function handleAgentPr(
     }
   }
   const snapshot = snapshotStatus(answer.fetchedAt, lastWebhookAtForPr(repoName, num), Date.now(),
-    answer.tracked ? runtime.webhookCoveredSince(repoName) : null);
+    answer.eventsSuffice ? runtime.webhookCoveredSince(repoName) : null);
   if (refreshError && snapshot.newerActivityAt) snapshot.refreshError = refreshError;
   if (fresh && snapshot.newerActivityAt) {
     return json({ error: "PR snapshot predates known activity" }, 409);

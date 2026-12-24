@@ -8,6 +8,7 @@ import type {
   MergedPrAnalytics,
   SearchHit,
   KnownSearchHit,
+  PrLiveState,
   RepositoryOpenPr,
   PaletteHit,
   PrIndexEntry,
@@ -2017,6 +2018,86 @@ async function lookupPrIndexesGraphql(repo: string, owner: string, name: string,
   });
 }
 
+const PR_STATES_BATCH = 35;
+
+// What a poll compares with its stored PRs, a point per batch; null while GraphQL is exhausted. It ignores
+// the background reserve, because every reread it finds unnecessary costs more.
+// Thread counts are read only on request: they are the one change here that webhooks always report.
+export async function fetchPrStates(repo: string, numbers: number[], threads: boolean): Promise<Map<number, PrLiveState> | null> {
+  try {
+    return await readPrStates(repo, numbers, threads);
+  } catch (error) {
+    if (error instanceof GithubRequestError && error.kind === "quota") return null;
+    throw error;
+  }
+}
+
+async function readPrStates(repo: string, numbers: number[], threads: boolean): Promise<Map<number, PrLiveState> | null> {
+  if (mockGithub) return null;
+  const [owner, name] = repo.split("/");
+  if (!owner || !name) throw new GithubRequestError(`Invalid repository: ${repo}`, 404);
+  const states = new Map<number, PrLiveState>();
+  const batches = Array.from({ length: Math.ceil(numbers.length / PR_STATES_BATCH) }, (_, index) =>
+    numbers.slice(index * PR_STATES_BATCH, (index + 1) * PR_STATES_BATCH));
+  await Promise.all(batches.map(async (batch) => {
+    const data = await graphql<{ repository: Record<string, RawPrLiveState | null> | null }>(`
+query($owner: String!, $name: String!) {
+  repository(owner: $owner, name: $name) {
+    ${batch.map((number) => `pr${number}: pullRequest(number: ${number}) {
+      state isDraft updatedAt headRefOid mergeable mergeStateStatus reviewDecision
+      ${threads ? "reviewThreads(last: 100) { totalCount nodes { isResolved isOutdated } }" : ""}
+      commits(last: 1) { nodes { commit { statusCheckRollup { state contexts(first: 1) {
+        checkRunCountsByState { state count }
+        statusContextCountsByState { state count }
+      } } } } }
+    }`).join("\n    ")}
+  }
+}`, { owner, name }, "background poll", "PR states", (path) => (
+      path.length === 2 && path[0] === "repository" && typeof path[1] === "string" && /^pr\d+$/.test(path[1])
+    ), repo);
+    if (!data.repository) throw new GithubRequestError(`Repository not found: ${repo}`, 404, [], "graphql", "graphql");
+    for (const number of batch) {
+      const pr = data.repository[`pr${number}`];
+      if (!pr) continue;
+      const { commits, reviewThreads, ...fields } = pr;
+      const rollup = commits.nodes[0]?.commit.statusCheckRollup;
+      states.set(number, {
+        ...fields,
+        ciState: rollup?.state ?? "NONE",
+        checkCounts: checkCountsKey([
+          ...rollup?.contexts.checkRunCountsByState ?? [],
+          ...rollup?.contexts.statusContextCountsByState ?? [],
+        ]),
+        unresolvedCount: reviewThreads && reviewThreads.totalCount <= 100
+          ? reviewThreads.nodes.filter((thread) => !thread.isResolved && !thread.isOutdated).length : null,
+      });
+    }
+  }));
+  return states;
+}
+
+type StateCount = { state: string; count: number };
+type RawPrLiveState = Omit<PrLiveState, "ciState" | "checkCounts" | "unresolvedCount"> & {
+  reviewThreads?: { totalCount: number; nodes: Array<{ isResolved: boolean; isOutdated: boolean }> };
+  commits: { nodes: Array<{ commit: { statusCheckRollup: { state: string; contexts: {
+    checkRunCountsByState: StateCount[] | null; statusContextCountsByState: StateCount[] | null;
+  } } | null } }> };
+};
+
+function checkCountsKey(counts: StateCount[]): string {
+  const totals = new Map<string, number>();
+  for (const { state, count } of counts) if (count > 0) totals.set(state, (totals.get(state) ?? 0) + count);
+  return JSON.stringify([...totals].sort(([left], [right]) => left < right ? -1 : 1));
+}
+
+export function storedCheckCounts(detail: Pick<PrDetail, "lastCommit">): string {
+  const contexts = detail.lastCommit?.nodes[0]?.commit.statusCheckRollup?.contexts.nodes ?? [];
+  return checkCountsKey(contexts.map((check) => ({
+    state: check.__typename === "CheckRun" ? (check.status === "COMPLETED" && check.conclusion ? check.conclusion : check.status) : check.state,
+    count: 1,
+  })));
+}
+
 export async function lookupPr(repo: string, number: number): Promise<PaletteHit | null> {
   try {
     const entry = (await lookupPrIndexes(repo, [number]))[0];
@@ -2441,13 +2522,24 @@ const THREAD_COMMENT_FIELDS = `
   ${REACTION_GROUPS_FIELD}
 `;
 
+const CHECK_CONTEXTS_PAGE_SIZE = 100;
+
 // commitList deliberately omits additions/deletions: GitHub computes them per commit, which
 // took the query from ~0.7s to ~1.8s on a 48-commit PR. They never change for an oid, so
 // completeCommitLineCounts carries them over and asks only about commits it has not seen.
-const DETAIL_CHECKS_QUERY = `
+// GitHub charges a point per request, however many pages it holds. A connection cursor is its
+// base64 offset, which completeCheckContexts verifies before it uses a page.
+function detailChecksQuery(pages: number, extraFields = ""): string {
+  const laterPages = Array.from({ length: pages - 1 }, (_, index) => `
+              page${index + 1}: contexts(first: ${CHECK_CONTEXTS_PAGE_SIZE}, after: "${checkPageCursor(index + 1)}") {
+                pageInfo { hasNextPage endCursor }
+                nodes { ${CHECK_CONTEXT_FIELDS} }
+              }`).join("");
+  return `
 query($owner: String!, $name: String!, $number: Int!) {
   repository(owner: $owner, name: $name) {
     pullRequest(number: $number) {
+      ${extraFields}
       mergeable
       mergeStateStatus
       lastCommit: commits(last: 1) {
@@ -2455,10 +2547,10 @@ query($owner: String!, $name: String!, $number: Int!) {
           commit {
             statusCheckRollup {
               state
-              contexts(first: 100) {
+              contexts(first: ${CHECK_CONTEXTS_PAGE_SIZE}) {
                 pageInfo { hasNextPage endCursor }
                 nodes { ${CHECK_CONTEXT_FIELDS} }
-              }
+              }${laterPages}
             }
           }
         }
@@ -2479,6 +2571,11 @@ query($owner: String!, $name: String!, $number: Int!) {
     }
   }
 }`;
+}
+
+function checkPageCursor(page: number): string {
+  return btoa(String(page * CHECK_CONTEXTS_PAGE_SIZE));
+}
 
 const DETAIL_REVIEW_QUERY = `
 query($owner: String!, $name: String!, $number: Int!) {
@@ -2692,11 +2789,7 @@ async function fetchRestPrDetailBase(repo: string, number: number): Promise<PrDe
 
 // The fields fetchRestPrDetailBase reads, for when core is exhausted; the viewer rides along
 // because a fresh process cannot read it from REST /user either.
-const DETAIL_METADATA_QUERY = `
-query($owner: String!, $name: String!, $number: Int!) {
-  viewer { login }
-  repository(owner: $owner, name: $name) {
-    pullRequest(number: $number) {
+const DETAIL_METADATA_FIELDS = `
       id
       title
       number
@@ -2739,26 +2832,17 @@ query($owner: String!, $name: String!, $number: Int!) {
           }
         }
       }
+`;
+
+const DETAIL_METADATA_QUERY = `
+query($owner: String!, $name: String!, $number: Int!) {
+  viewer { login }
+  repository(owner: $owner, name: $name) {
+    pullRequest(number: $number) {
+      ${DETAIL_METADATA_FIELDS}
     }
   }
 }`;
-
-const DETAIL_REPOSITORY_METADATA_QUERY = DETAIL_METADATA_QUERY.replace("viewer { login }", "");
-
-async function fetchRepositoryPrDetailMetadata(
-  repo: string,
-  owner: string,
-  name: string,
-  number: number,
-  source: GithubUsageSource,
-): Promise<PrDetailBase> {
-  const data = await graphql<{
-    repository: { pullRequest: PrDetailBase | null } | null;
-  }>(DETAIL_REPOSITORY_METADATA_QUERY, { owner, name, number }, source, "PR metadata", undefined, repo);
-  const base = data.repository?.pullRequest;
-  if (!base) throw new GithubRequestError(`${repo}#${number} was not found`, 404);
-  return withLabelHistory(base, repo, number, source);
-}
 
 type PrDetailMetadata = { base: PrDetailBase; viewerLogin: string };
 
@@ -2920,7 +3004,13 @@ async function completeCheckContexts(
   number: number,
   connection: RawCheckConnection,
   source: GithubUsageSource,
+  laterPages: RawCheckConnection[] = [],
 ): Promise<void> {
+  for (const [index, page] of laterPages.entries()) {
+    if (!connection.pageInfo?.hasNextPage || connection.pageInfo.endCursor !== checkPageCursor(index + 1)) break;
+    connection.nodes.push(...page.nodes);
+    connection.pageInfo = page.pageInfo;
+  }
   const cursors = new Set<string>();
   while (connection.pageInfo?.hasNextPage) {
     const after = connection.pageInfo.endCursor;
@@ -3032,9 +3122,12 @@ async function fetchDetailChecks(
   owner: string,
   name: string,
   number: number,
-  previous: Pick<PrDetail, "commitList"> | null,
+  previous: Pick<PrDetail, "commitList" | "lastCommit"> | null,
   source: GithubUsageSource,
+  extraFields = "",
 ): Promise<RawPrDetailChecksRead | null> {
+  const known = previous?.lastCommit?.nodes[0]?.commit.statusCheckRollup?.contexts.nodes.length ?? 0;
+  const pageCount = Math.max(1, Math.ceil(known / CHECK_CONTEXTS_PAGE_SIZE));
   const listCounts = previous
     ? null
     : fetchCommitListLineCounts(owner, name, number, source).catch((error) => {
@@ -3043,16 +3136,23 @@ async function fetchDetailChecks(
     });
   const data = await graphql<{
     repository: { pullRequest: RawPrDetailChecksRead | null } | null;
-  }>(DETAIL_CHECKS_QUERY, { owner, name, number }, source, "PR checks", undefined, `${owner}/${name}`);
+  }>(detailChecksQuery(pageCount, extraFields), { owner, name, number }, source, "PR checks", undefined, `${owner}/${name}`);
   const checks = data.repository?.pullRequest;
   if (!checks) return null;
   const rollup = checks.lastCommit.nodes[0]?.commit.statusCheckRollup;
+  const laterPages: RawCheckConnection[] = [];
+  if (rollup) {
+    // The page aliases must not reach the stored detail.
+    const { state, contexts, ...pages } = rollup;
+    for (let page = 1; page < pageCount; page++) laterPages.push((pages as Record<string, RawCheckConnection>)[`page${page}`]!);
+    checks.lastCommit.nodes[0]!.commit.statusCheckRollup = { state, contexts };
+  }
   const completeLineCounts = async () => {
     const known = listCounts ? await listCounts : knownLineCounts(previous);
     await completeCommitLineCounts(owner, name, checks.commitList, known, source);
   };
   await Promise.all([
-    rollup ? completeCheckContexts(owner, name, number, rollup.contexts, source) : undefined,
+    rollup ? completeCheckContexts(owner, name, number, rollup.contexts, source, laterPages) : undefined,
     completeLineCounts(),
   ]);
   return checks;
@@ -3236,6 +3336,16 @@ type ReactorPage = {
 };
 const DETAIL_REACTORS_BATCH = 100;
 
+// Which reactions are the person's, kept while a target's reaction counts stay the same: most
+// refreshes find the same reactions, and asking who left them costs a request of its own.
+const REACTORS_TTL_MS = 30 * 60_000;
+const REACTORS_LIMIT = 20_000;
+const knownReactors = new Map<string, { counts: string; mine: Set<string>; at: number }>();
+
+function reactionCounts(login: string, groups: RawReactionGroup[]): string {
+  return JSON.stringify([login, ...groups.map((group) => [group.content, group.reactors.totalCount])]);
+}
+
 // The installation reads the review, and the person's flags come from their login: reactions from
 // the reactor logins, admin merge from their repository role. No personal read accompanies it.
 async function fetchRepositoryDetailReview(
@@ -3260,8 +3370,14 @@ async function fetchRepositoryDetailReview(
   ].filter((target) => target.reactionGroups.some((group) => group.reactors.totalCount > 0));
   const login = viewerLogin.toLowerCase();
   const reactions = async () => {
-    for (let start = 0; start < targets.length; start += DETAIL_REACTORS_BATCH) {
-      const batch = targets.slice(start, start + DETAIL_REACTORS_BATCH);
+    const unknown = targets.filter((target) => {
+      const known = knownReactors.get(target.id);
+      if (!known || known.counts !== reactionCounts(login, target.reactionGroups) || Date.now() - known.at > REACTORS_TTL_MS) return true;
+      for (const group of target.reactionGroups) group.viewerHasReacted = known.mine.has(group.content);
+      return false;
+    });
+    for (let start = 0; start < unknown.length; start += DETAIL_REACTORS_BATCH) {
+      const batch = unknown.slice(start, start + DETAIL_REACTORS_BATCH);
       const data = await graphql<{
         nodes: Array<{
           id: string;
@@ -3292,6 +3408,13 @@ async function fetchRepositoryDetailReview(
           if (!connection?.pageInfo) throw new GithubRequestError("PR reactors returned no page", 502);
           page = connection;
         }
+        knownReactors.delete(target.id);
+        knownReactors.set(target.id, {
+          counts: reactionCounts(login, target.reactionGroups),
+          mine: new Set(target.reactionGroups.filter((group) => group.viewerHasReacted).map((group) => group.content)),
+          at: Date.now(),
+        });
+        if (knownReactors.size > REACTORS_LIMIT) knownReactors.delete(knownReactors.keys().next().value!);
       }
     }
   };
@@ -3359,7 +3482,7 @@ export async function fetchPrDetail(
   repo: string,
   number: number,
   source: GithubUsageSource = "app detail",
-  previous: Pick<PrDetail, "commitList" | "reviewThreads"> | null = null,
+  previous: Pick<PrDetail, "commitList" | "lastCommit" | "reviewThreads"> | null = null,
 ): Promise<PrDetail> {
   if (mockGithub) return mockGithub.detail(repo, number);
   const [owner, name] = repo.split("/");
@@ -3368,12 +3491,15 @@ export async function fetchPrDetail(
   const app = await appAuthentication(repo);
   return readWithRestFallback<PrDetail>(source, async () => {
     if (app) {
-      const [checks, detailReview, base] = await Promise.all([
-        fetchDetailChecks(owner, name, number, previous, source),
+      const [head, detailReview] = await Promise.all([
+        fetchDetailChecks(owner, name, number, previous, source, DETAIL_METADATA_FIELDS).then(async (checks) => {
+          if (!checks) return null;
+          return { checks, base: await withLabelHistory(checks as RawPrDetailChecksRead & PrDetailBase, repo, number, source) };
+        }),
         fetchRepositoryDetailReview(repo, owner, name, number, source, previous?.reviewThreads?.nodes.length ?? 0),
-        fetchRepositoryPrDetailMetadata(repo, owner, name, number, source),
       ]);
-      if (!checks || !detailReview) throw new GithubRequestError(`${repo}#${number} was not found`, 404);
+      if (!head || !detailReview) throw new GithubRequestError(`${repo}#${number} was not found`, 404);
+      const { checks, base } = head;
       const { review, viewerLogin } = detailReview;
       return {
         ...base,
@@ -3431,7 +3557,7 @@ async function viewerRepositoryPermission(repo: string, source: GithubUsageSourc
 async function fetchRestPrDetail(
   repo: string,
   number: number,
-  previous: Pick<PrDetail, "commitList" | "reviewThreads"> | null,
+  previous: Pick<PrDetail, "commitList" | "lastCommit" | "reviewThreads"> | null,
   source: GithubUsageSource,
 ): Promise<PrDetail> {
   const base = fetchRestPrDetailBase(repo, number);

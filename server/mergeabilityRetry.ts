@@ -3,7 +3,7 @@ import { prKeyOf } from "./prKey.ts";
 
 // GitHub answers UNKNOWN until it has computed mergeability, which it starts only once asked, and
 // no event announces the answer. It usually lands within seconds, so ask again soon, then back off.
-const MERGEABILITY_RETRY_DELAYS_MS = [3_000, 6_000, 12_000, 24_000, 30_000];
+export const MERGEABILITY_RETRY_DELAYS_MS = [3_000, 6_000, 12_000, 24_000, 30_000];
 
 export type MergeabilityFields = { state?: string; isDraft?: boolean; mergeable?: string; mergeStateStatus?: string };
 

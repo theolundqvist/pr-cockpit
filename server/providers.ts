@@ -5,7 +5,7 @@ import * as gitlabFiles from "./gitlabFiles.ts";
 import * as gitlabWrites from "./gitlabWrites.ts";
 import * as gitlabPipelines from "./gitlabPipelines.ts";
 import { projectPath } from "./gitlabClient.ts";
-import type { PaletteHit } from "./review.ts";
+import type { PaletteHit, PrLiveState } from "./review.ts";
 
 // Only the provider sees native ids and remote wire formats. Callers use repository keys and project-local numbers.
 function byRepo<A extends unknown[], T>(
@@ -21,6 +21,9 @@ export const fetchPrCommentsSince = byRepo(github.fetchPrCommentsSince, gitlab.f
 export const fetchRepositoryOpenPrs = byRepo(github.fetchRepositoryOpenPrs, gitlab.fetchRepositoryOpenPrs);
 export const fetchMergedPrAnalytics = byRepo(github.fetchMergedPrAnalytics, gitlab.fetchMergedPrAnalytics);
 export const lookupPr = byRepo(github.lookupPr, gitlab.lookupPr);
+export async function fetchPrStates(repo: string, numbers: number[], threads: boolean): Promise<Map<number, PrLiveState> | null> {
+  return isGitLab(repo) ? null : github.fetchPrStates(repo, numbers, threads);
+}
 export const lookupPrIndexes = byRepo(github.lookupPrIndexes, gitlab.lookupPrIndexes);
 export const searchRecentPrs = byRepo(github.searchRecentPrs, gitlab.searchRecentPrs);
 export const fetchRepoLabels = byRepo(github.fetchRepoLabels, gitlab.fetchRepoLabels);

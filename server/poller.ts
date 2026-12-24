@@ -1,5 +1,5 @@
-import type { PrDetail, PrDetailScope } from "./review.ts";
-import { fetchPrDetail, fetchPrDetailPart, lookupPr, searchRecentPrs } from "./providers.ts";
+import type { PrDetail, PrDetailScope, PrLiveState } from "./review.ts";
+import { fetchPrDetail, fetchPrDetailPart, fetchPrStates, lookupPr, searchRecentPrs } from "./providers.ts";
 import {
   backgroundGithubQuota,
   backgroundQuotaAvailable,
@@ -8,6 +8,7 @@ import {
   GithubRequestError,
   searchClosedPrs,
   searchOpenPrs,
+  storedCheckCounts,
 } from "./github.ts";
 import { withGithubUsageSource, type GithubUsageSource } from "./githubUsage.ts";
 import {
@@ -35,7 +36,7 @@ import { fetchMirror, pruneMirrors } from "./mirror.ts";
 import { needsMeRank } from "./rank.ts";
 import { refreshRepoUsers } from "./repoUsers.ts";
 import { createPrRefreshScheduler } from "./refreshScheduler.ts";
-import { createMergeabilityRetry } from "./mergeabilityRetry.ts";
+import { createMergeabilityRetry, MERGEABILITY_RETRY_DELAYS_MS } from "./mergeabilityRetry.ts";
 import { reviewedCommitIn } from "./reviewScore.ts";
 import { pollIntervalMs, readSettings, restFallbackEnabled, settingsRepos } from "./settings.ts";
 import { discoveredRepos, refreshWorktreeScan } from "./worktreeScan.ts";
@@ -47,7 +48,7 @@ import { captureError } from "./sentry.ts";
 import { reportStorageFailure, repositoryAvailable } from "./systemIssues.ts";
 import { watchForWake } from "./wake.ts";
 import { forEachWithConcurrency } from "./concurrency.ts";
-import { webhookCoverageSince } from "./webhookCoverage.ts";
+import { noteReposCompared, webhookCoverageSince } from "./webhookCoverage.ts";
 import { isGitLab } from "../shared/repository.ts";
 import * as gitlab from "./gitlabReviews.ts";
 import { GitLabError } from "./gitlabClient.ts";
@@ -291,6 +292,8 @@ export interface PollDeps {
   getPr: typeof getPr;
   refreshPr: typeof refreshPr;
   lookupPr: (repo: string, number: number) => Promise<{ state: string } | null>;
+  fetchPrStates?: typeof fetchPrStates;
+  mergeStateRetryMs?: readonly number[];
   deleteWebhookRegistrationsForPr: typeof deleteWebhookRegistrationsForPr;
   reconcileForwarders: typeof reconcileForwarders;
   evictStalePrs: typeof evictStalePrs;
@@ -327,6 +330,13 @@ async function searchInbox(deps: PollDeps, repos: string[], githubAllowed: boole
   return { hits, covered };
 }
 
+type PrTarget = { repo: string; number: number };
+type PrChange = PrTarget & { scope: PrDetailScope; counts?: string };
+
+function mergeStateUnknown(live: PrLiveState): boolean {
+  return live.state === "OPEN" && !live.isDraft && (live.mergeable === "UNKNOWN" || live.mergeStateStatus === "UNKNOWN");
+}
+
 export function createPollOnce(deps: PollDeps): () => Promise<{ checked: number; refreshed: number }> {
   let inFlightPoll: Promise<{ checked: number; refreshed: number }> | null = null;
   let trailingPoll: Promise<{ checked: number; refreshed: number }> | null = null;
@@ -340,8 +350,109 @@ export function createPollOnce(deps: PollDeps): () => Promise<{ checked: number;
   // not refreshed, so its fetched_at alone would never let a REST search vouch for it again.
   const confirmedAt = new Map<string, number>();
   const lastGitLabSweep = new Map<string, number>();
+  // GitHub can count checks differently from the contexts it lists. The same counts ask for no second
+  // refresh while the snapshot their first one stored is current; any other difference keeps asking.
+  const refreshedFor = new Map<string, { counts: string; fetchedAt: string | undefined }>();
+  const checkCounts = new Map<string, { fetchedAt: string; counts: string }>();
+  let mergeStateRetry: { attempt: number; targets: Map<string, PrTarget> } | null = null;
   let indexSweep: Promise<void> | null = null;
   let mirrorPrune: Promise<void> | null = null;
+
+  function storedCounts(key: string, cached: PrRow): string {
+    const known = checkCounts.get(key);
+    if (known?.fetchedAt === cached.fetched_at) return known.counts;
+    const counts = storedCheckCounts(JSON.parse(cached.detail_json) as PrDetail);
+    checkCounts.set(key, { fetchedAt: cached.fetched_at, counts });
+    return counts;
+  }
+
+  // The smallest part of the stored PR to reread for it to match GitHub; null when it already does.
+  function changedScope(target: PrTarget, live: PrLiveState, comparedAtMs: number): PrDetailScope | null {
+    const cached = deps.getPr(target.repo, target.number);
+    if (!cached) return "all";
+    // Stored after GitHub was asked: the next comparison judges it.
+    if (Date.parse(cached.fetched_at) >= comparedAtMs) return null;
+    const key = prKeyOf(target.repo, target.number);
+    if (live.state !== (cached.state === "draft" ? "OPEN" : cached.state) || live.headRefOid !== cached.head_sha || live.updatedAt !== cached.updated_at
+      || live.isDraft !== (cached.is_draft === 1)) return "all";
+    const refreshed = refreshedFor.get(key);
+    const countsSettled = refreshed?.counts === live.checkCounts && refreshed.fetchedAt === cached.fetched_at;
+    const checks = live.ciState !== cached.ci_status
+      || (!mergeStateUnknown(live) && (live.mergeable !== cached.mergeable || live.mergeStateStatus !== cached.merge_state_status))
+      || (!countsSettled && live.checkCounts !== storedCounts(key, cached));
+    const review = live.reviewDecision !== cached.review_decision
+      || (live.unresolvedCount !== null && live.unresolvedCount !== cached.unresolved_count);
+    return checks && review ? "all" : checks ? "checks" : review ? "review" : null;
+  }
+
+  function compare(targets: PrTarget[], live: Map<string, PrLiveState>, comparedAtMs: number): PrChange[] {
+    const unknown = new Map<string, PrTarget>();
+    const changes = targets.flatMap((target): PrChange[] => {
+      const key = prKeyOf(target.repo, target.number);
+      const state = live.get(key);
+      if (!state) return [];
+      if (mergeStateUnknown(state)) unknown.set(key, target);
+      const scope = changedScope(target, state, comparedAtMs);
+      return scope === null ? [] : [{ ...target, scope, counts: state.checkCounts }];
+    });
+    retryMergeStates(unknown);
+    return changes;
+  }
+
+  // A base push resets every PR on it to UNKNOWN until GitHub, once asked, recomputes the state.
+  function retryMergeStates(unknown: Map<string, PrTarget>): void {
+    if (unknown.size === 0) return;
+    if (mergeStateRetry) {
+      for (const [key, target] of unknown) mergeStateRetry.targets.set(key, target);
+      return;
+    }
+    mergeStateRetry = { attempt: 0, targets: unknown };
+    scheduleMergeStateRetry();
+  }
+
+  function scheduleMergeStateRetry(): void {
+    const delays = deps.mergeStateRetryMs ?? MERGEABILITY_RETRY_DELAYS_MS;
+    const retry = mergeStateRetry!;
+    if (retry.attempt >= delays.length || retry.targets.size === 0) {
+      mergeStateRetry = null;
+      return;
+    }
+    setTimeout(() => {
+      const targets = [...retry.targets.values()].filter((target) => deps.getPr(target.repo, target.number) !== null);
+      retry.targets = new Map();
+      retry.attempt++;
+      void withGithubUsageSource("background poll", async () => {
+        const comparedAtMs = Date.now();
+        await refreshChanges(compare(targets, await liveStates(targets), comparedAtMs));
+      }).catch((error) => reportPollFailure(error, "merge state refresh")).finally(scheduleMergeStateRetry);
+    }, delays[retry.attempt]).unref?.();
+  }
+
+  async function liveStates(targets: PrTarget[], failed = new Set<string>()): Promise<Map<string, PrLiveState>> {
+    const live = new Map<string, PrLiveState>();
+    const byRepo = Map.groupBy(targets, (target) => target.repo);
+    await Promise.all([...byRepo].map(async ([repo, prs]) => {
+      try {
+        const threads = (deps.webhookCoveredSince ?? webhookCoverageSince)(repo) === null;
+        const states = await deps.fetchPrStates?.(repo, prs.map((pr) => pr.number), threads);
+        for (const [number, state] of states ?? []) live.set(prKeyOf(repo, number), state);
+      } catch (error) {
+        failed.add(repo);
+        reportPollFailure(error, `PR state comparison for ${repo}`);
+      }
+    }));
+    return live;
+  }
+
+  async function refreshChanges(changes: PrChange[]): Promise<number> {
+    let refreshed = 0;
+    await forEachWithConcurrency(changes, POLL_REFRESH_CONCURRENCY, async ({ repo, number, scope, counts }) => {
+      await deps.refreshPr(repo, number, "background poll", scope, "detail");
+      if (counts !== undefined) refreshedFor.set(prKeyOf(repo, number), { counts, fetchedAt: deps.getPr(repo, number)?.fetched_at });
+      refreshed++;
+    });
+    return refreshed;
+  }
 
   async function pollOnceInner(): Promise<{ checked: number; refreshed: number }> {
     await deps.refreshWorktreeScan();
@@ -415,8 +526,15 @@ export function createPollOnce(deps: PollDeps): () => Promise<{ checked: number;
       || [...nextOpenInboxKeys].some((key) => !openInboxKeys.has(key));
     openInboxKeys = nextOpenInboxKeys;
     const cookingEnabled = readSettings().cooking_section_enabled;
-    const changedHits = hits.filter((hit) => {
-      if (!tracked.has(hit.repo) && !registered.has(prKeyOf(hit.repo, hit.number))) return false;
+    const openHits = hits.filter((hit) => tracked.has(hit.repo) || registered.has(prKeyOf(hit.repo, hit.number)));
+    const outsideSearch = searchableRegistrations.filter((registration) =>
+      covered.has(registration.repo) && !nextOpenInboxKeys.has(prKeyOf(registration.repo, registration.number)));
+    const comparedAtMs = Date.now();
+    const targets = [...openHits, ...outsideSearch].filter((pr) => !isGitLab(pr.repo));
+    const uncompared = new Set<string>();
+    const live = await liveStates(targets, uncompared);
+    const liveChanges = new Map(compare(targets, live, comparedAtMs).map((change) => [prKeyOf(change.repo, change.number), change]));
+    const changedHits = openHits.filter((hit) => {
       const cached = deps.getPr(hit.repo, hit.number);
       // Backfill existing orders once when the opt-in starts consuming label timestamps.
       if (cookingEnabled && cached) {
@@ -424,29 +542,30 @@ export function createPollOnce(deps: PollDeps): () => Promise<{ checked: number;
         if (detail.kitchenEnteredAt === undefined && detail.labels?.nodes.some((label) => label.name.trim().toLowerCase() === "order")) return true;
       }
       // fetched_at deliberately stays put: thread resolution moves none of these fields, so only detail staleness repairs it.
-      const unchanged = !!cached && cached.head_sha === hit.headRefOid && cached.updated_at === hit.updatedAt
+      const key = prKeyOf(hit.repo, hit.number);
+      const unchanged = live.has(key) ? !liveChanges.has(key) : !!cached && cached.head_sha === hit.headRefOid && cached.updated_at === hit.updatedAt
         && (isGitLab(hit.repo) ? cached.ci_status !== "PENDING" && searchedAt - Date.parse(cached.fetched_at) < 300_000 : cached.ci_status === hit.ciState);
       if (unchanged) confirmedAt.set(prKeyOf(hit.repo, hit.number), searchedAt);
       return !unchanged;
     });
     for (const key of confirmedAt.keys()) if (!nextOpenInboxKeys.has(key)) confirmedAt.delete(key);
+    const targetKeys = new Set(targets.map((pr) => prKeyOf(pr.repo, pr.number)));
+    for (const known of [refreshedFor, checkCounts]) for (const key of known.keys()) if (!targetKeys.has(key)) known.delete(key);
     // Each refresh is a GraphQL detail plus its Actions catalog (1-3s); after a burst of activity,
     // refreshing one PR at a time held the last one's update for the sum. Quota spend is unchanged.
     // A slot frees once the PR's detail is published: its catalog, which publishes the PR again
     // when it lands, finishes beside the next refreshes and does not hold the poll.
-    let refreshed = 0;
-    await forEachWithConcurrency(changedHits, POLL_REFRESH_CONCURRENCY, async (hit) => {
+    const refreshed = await refreshChanges(changedHits.map((hit): PrChange => {
+      const change = liveChanges.get(prKeyOf(hit.repo, hit.number));
+      if (change) return change;
       const cached = deps.getPr(hit.repo, hit.number);
       const onlyCiMoved = !isGitLab(hit.repo) && cached?.head_sha === hit.headRefOid
         && cached.updated_at === hit.updatedAt && cached.ci_status !== hit.ciState;
-      await deps.refreshPr(hit.repo, hit.number, "background poll", onlyCiMoved ? "checks" : "all", "detail");
-      refreshed++;
-    });
+      return { repo: hit.repo, number: hit.number, scope: onlyCiMoved ? "checks" : "all" };
+    }));
 
-    const registrationMembershipChanged = await reconcileRegistrations(
-      searchableRegistrations.filter((registration) => covered.has(registration.repo)),
-      nextOpenInboxKeys,
-    );
+    const registrationMembershipChanged = await reconcileRegistrations(outsideSearch, live, liveChanges);
+    for (const repo of covered) if (!uncompared.has(repo)) noteReposCompared(repo, searchedAt);
 
     // Registrations still open after reconciling keep their rows, including in repositories nobody tracks.
     const openRegistrations = deps.listWebhookRegistrations();
@@ -476,15 +595,20 @@ export function createPollOnce(deps: PollDeps): () => Promise<{ checked: number;
   }
 
   // searchOpenPrs scopes to involves:@me, so an open registered PR can be absent from hits;
-  // confirm with a direct lookup before dropping, and refresh it here since nothing else will.
-  async function reconcileRegistrations(registrations: WebhookRegistrationRow[], openKeys: Set<string>): Promise<boolean> {
+  // confirm before dropping, and refresh it here since nothing else will. Without a comparison (GraphQL
+  // unavailable, or GitLab) nothing says whether it changed, so it is reread whole.
+  async function reconcileRegistrations(
+    registrations: WebhookRegistrationRow[], live: Map<string, PrLiveState>, changes: Map<string, PrChange>,
+  ): Promise<boolean> {
     let dropped = false;
     for (const reg of registrations) {
-      if (openKeys.has(prKeyOf(reg.repo, reg.number))) continue;
+      const key = prKeyOf(reg.repo, reg.number);
       try {
-        const status = await deps.lookupPr(reg.repo, reg.number);
+        const known = live.get(key);
+        const status = known ?? await deps.lookupPr(reg.repo, reg.number);
         if (status?.state === "OPEN") {
-          await deps.refreshPr(reg.repo, reg.number, "background poll", "all", "detail");
+          const change = known ? changes.get(key) : { repo: reg.repo, number: reg.number, scope: "all" as const };
+          if (change) await refreshChanges([change]);
           continue;
         }
         deps.deleteWebhookRegistrationsForPr(reg.repo, reg.number);
@@ -564,6 +688,7 @@ export const pollOnce = createPollOnce({
   getPr,
   refreshPr,
   lookupPr,
+  fetchPrStates,
   deleteWebhookRegistrationsForPr,
   reconcileForwarders,
   evictStalePrs,
